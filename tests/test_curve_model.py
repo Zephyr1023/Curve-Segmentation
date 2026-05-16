@@ -92,6 +92,7 @@ class TestCurveInstanceMamba3Net:
         assert out["composed_mask"].shape == (2, 1, 64, 64)
         assert out["centerline_logits"].shape == (2, 1, 64, 64)
         assert out["instance_embeddings"].shape == (2, 8, 64, 64)
+        assert "layering_logits" not in out
 
     def test_progressive_branches(self):
         """Each stage should have the configured branch count."""
@@ -102,8 +103,18 @@ class TestCurveInstanceMamba3Net:
         ]
         assert stage_branch_counts[0] == 3, f"Stage 0 should have 3 branches, got {stage_branch_counts[0]}"
         assert stage_branch_counts[1] == 5, f"Stage 1 should have 5 branches, got {stage_branch_counts[1]}"
-        assert stage_branch_counts[2] == 9, f"Stage 2 should have 9 branches, got {stage_branch_counts[2]}"
-        assert stage_branch_counts[3] == 9, f"Stage 3 should have 9 branches, got {stage_branch_counts[3]}"
+        assert stage_branch_counts[2] == 7, f"Stage 2 should have 7 branches, got {stage_branch_counts[2]}"
+        assert stage_branch_counts[3] == 7, f"Stage 3 should have 7 branches, got {stage_branch_counts[3]}"
+
+    def test_legacy_preset_keeps_full_branching(self):
+        legacy_cfg = CurveSegConfig.legacy_preset(
+            encoder_dims=(32, 64, 128, 256),
+            blocks_per_stage=(1, 1, 1, 1),
+            decoder_dim=64,
+            embed_dim=8,
+        )
+        assert len(legacy_cfg.branches_per_stage[2]) == 9
+        assert len(legacy_cfg.branches_per_stage[3]) == 9
 
     def test_snake_offsets_returned(self):
         x = torch.randn(1, 3, 64, 64)
@@ -112,11 +123,42 @@ class TestCurveInstanceMamba3Net:
         assert "snake_offsets" in out
         assert isinstance(out["snake_offsets"], list)
 
-    def test_grid_logits_present(self):
+    def test_grid_logits_disabled_by_default(self):
         x = torch.randn(1, 3, 64, 64)
         with torch.no_grad():
             out = self.model(x)
+        assert "grid_logits" not in out
+
+    def test_grid_logits_present_when_enabled(self):
+        cfg = CurveSegConfig(
+            encoder_dims=(32, 64, 128, 256),
+            blocks_per_stage=(1, 1, 1, 1),
+            decoder_dim=64,
+            embed_dim=8,
+            use_grid_suppression=True,
+        )
+        model = CurveInstanceMamba3Net(cfg).eval()
+        x = torch.randn(1, 3, 64, 64)
+        with torch.no_grad():
+            out = model(x)
         assert "grid_logits" in out
+
+    def test_backbone_switches_respected(self):
+        cfg = CurveSegConfig(
+            encoder_dims=(32, 64, 128, 256),
+            blocks_per_stage=(1, 1, 1, 1),
+            decoder_dim=64,
+            embed_dim=8,
+            use_stem_skip=False,
+            use_grid_suppression=False,
+        )
+        model = CurveInstanceMamba3Net(cfg).eval()
+        assert not hasattr(model.decoder, "stem_skip")
+        assert model.grid_scale is None
+        x = torch.randn(1, 3, 64, 64)
+        with torch.no_grad():
+            out = model(x)
+        assert "grid_logits" not in out
 
 
 # ---------------------------------------------------------------------------
@@ -146,12 +188,45 @@ class TestCurveSOTAQueryNet:
         assert out["pred_logits"].shape == (B, Q, 2)
         assert out["pred_masks"].shape[0] == B
         assert out["pred_masks"].shape[1] == Q
+        assert out["pred_polylines"].shape == (B, Q, 128, 2)
+        assert "grid_logits" not in out
+
+    def test_polyline_head_can_be_disabled(self):
+        backbone = CurveSegConfig(encoder_dims=(32, 64, 128, 256), decoder_dim=64)
+        cfg = CurveSOTAConfig(
+            backbone=backbone,
+            num_queries=4,
+            query_layers=1,
+            dn_groups=0,
+            use_polyline_head=False,
+        )
+        model = CurveSOTAQueryNet(cfg).eval()
+        x = torch.randn(1, 3, 64, 64)
+        with torch.no_grad():
+            out = model(x)
+        assert "pred_polylines" not in out
 
     def test_no_style_head_by_default(self):
         x = torch.randn(1, 3, 64, 64)
         with torch.no_grad():
             out = self.model(x)
         assert "pred_style_logits" not in out
+
+    def test_no_efd_head_by_default(self):
+        x = torch.randn(1, 3, 64, 64)
+        with torch.no_grad():
+            out = self.model(x)
+        assert "pred_efd" not in out
+
+    def test_legend_queries_enabled_by_default(self):
+        assert self.cfg.use_legend_queries is True
+
+    def test_chart_preset_is_smaller_than_legacy(self):
+        chart_model = CurveSOTAQueryNet(CurveSOTAConfig()).eval()
+        legacy_model = CurveSOTAQueryNet(CurveSOTAConfig.legacy_preset()).eval()
+        chart_params = sum(p.numel() for p in chart_model.parameters())
+        legacy_params = sum(p.numel() for p in legacy_model.parameters())
+        assert chart_params < legacy_params
 
     def test_style_head_enabled(self):
         backbone = CurveSegConfig(encoder_dims=(32, 64, 128, 256), decoder_dim=64)
@@ -163,6 +238,17 @@ class TestCurveSOTAQueryNet:
             out = model(x)
         assert "pred_style_logits" in out
         assert out["pred_style_logits"].shape == (1, 4, 3)
+
+    def test_efd_head_enabled(self):
+        backbone = CurveSegConfig(encoder_dims=(32, 64, 128, 256), decoder_dim=64)
+        cfg = CurveSOTAConfig(backbone=backbone, num_queries=4, query_layers=1,
+                              dn_groups=0, use_efd_head=True)
+        model = CurveSOTAQueryNet(cfg).eval()
+        x = torch.randn(1, 3, 64, 64)
+        with torch.no_grad():
+            out = model(x)
+        assert "pred_efd" in out
+        assert out["pred_efd"].shape == (1, 4, 40)
 
     def test_no_layering_head_by_default(self):
         x = torch.randn(1, 3, 64, 64)
@@ -191,6 +277,35 @@ class TestCurveSOTAQueryNet:
         with torch.no_grad():
             out = model(x)
         assert "pred_logits" in out
+
+    def test_backbone_switches_propagate_to_sota(self):
+        backbone = CurveSegConfig(
+            encoder_dims=(32, 64, 128, 256),
+            decoder_dim=64,
+            use_stem_skip=False,
+            use_grid_suppression=False,
+        )
+        cfg = CurveSOTAConfig(backbone=backbone, num_queries=4, query_layers=1, dn_groups=0)
+        model = CurveSOTAQueryNet(cfg).eval()
+        assert not hasattr(model.decoder, "stem_skip")
+        assert model.grid_scale is None
+        x = torch.randn(1, 3, 64, 64)
+        with torch.no_grad():
+            out = model(x)
+        assert "grid_logits" not in out
+
+    def test_sota_grid_logits_present_when_enabled(self):
+        backbone = CurveSegConfig(
+            encoder_dims=(32, 64, 128, 256),
+            decoder_dim=64,
+            use_grid_suppression=True,
+        )
+        cfg = CurveSOTAConfig(backbone=backbone, num_queries=4, query_layers=1, dn_groups=0)
+        model = CurveSOTAQueryNet(cfg).eval()
+        x = torch.randn(1, 3, 64, 64)
+        with torch.no_grad():
+            out = model(x)
+        assert "grid_logits" in out
 
     def test_aux_outputs_present(self):
         x = torch.randn(2, 3, 64, 64)

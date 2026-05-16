@@ -21,7 +21,7 @@ from __future__ import annotations
 import argparse
 import os
 import time
-from dataclasses import replace
+from dataclasses import asdict, is_dataclass, replace
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 
@@ -45,6 +45,7 @@ from curve_sota_query_seg import (
     CurveSOTAConfig,
     CurveSOTAQueryNet,
     SOTALossWeights,
+    MatcherWeights,
 )
 
 
@@ -96,16 +97,16 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--output_dir", default="checkpoints", help="检查点保存目录")
 
     # 训练超参
-    p.add_argument("--img_size",    type=int, default=512)
+    p.add_argument("--img_size",    type=int, default=640)
     p.add_argument("--batch_size",  type=int, default=4)
-    p.add_argument("--epochs",      type=int, default=100)
+    p.add_argument("--epochs",      type=int, default=240)
     p.add_argument("--lr",          type=float, default=2e-4)
     p.add_argument("--weight_decay",type=float, default=1e-4)
     p.add_argument("--grad_clip",   type=float, default=1.0,
                    help="梯度裁剪最大范数（SSM 必须设置，建议 0.5-2.0）")
-    p.add_argument("--warmup_epochs", type=int, default=5)
+    p.add_argument("--warmup_epochs", type=int, default=12)
     p.add_argument("--num_workers", type=int, default=4)
-    p.add_argument("--stroke_width",type=int, default=3,
+    p.add_argument("--stroke_width",type=int, default=2,
                    help="JSON 中未指定宽度时的默认描边宽度（像素）")
 
     # 模型配置
@@ -116,6 +117,60 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--embed_dim",    type=int, default=None)
     p.add_argument("--num_queries",  type=int, default=None,
                    help="SOTA 模型的 query 数量，建议 ≥ 图片中最大曲线数 × 4")
+    p.add_argument("--query_layers", type=int, default=None,
+                   help="SOTA query decoder layers; cluster training can use 5-6")
+    p.add_argument("--align_topk", type=int, default=None,
+                   help="Top-k query-memory alignment tokens")
+    p.add_argument("--cross_attn_topk", type=int, default=None,
+                   help="Sparse cross-attention memory tokens per query; 0 disables sparsity")
+    p.add_argument("--dn_groups", type=int, default=None,
+                   help="Denoising query groups per image")
+    p.add_argument("--memory_bottleneck_ratio", type=float, default=None,
+                   help="Encoder memory bottleneck ratio before query decoding")
+    p.add_argument("--polyline_points", type=int, default=192,
+                   help="SOTA 坐标头每条曲线输出的有序点数")
+    p.add_argument("--no_polyline_head", action="store_true", default=False,
+                   help="[消融] 禁用直接坐标/polyline 输出头")
+    p.add_argument("--polyline_loss_weight", type=float, default=15.0,
+                   help="直接坐标/polyline 监督损失权重")
+    p.add_argument("--mask_logit_bias", type=float, default=-2.0,
+                   help="给 query mask logits 加的固定负偏置；负值可抑制训练早期整图激活")
+    p.add_argument("--bg_mask_loss_weight", type=float, default=None,
+                   help="未匹配/background query 的空 mask 惩罚权重；None 表示使用 loss_profile 默认值")
+    p.add_argument("--centerline_area_loss_weight", type=float, default=None,
+                   help="centerline head 面积约束权重；None 表示使用 loss_profile 默认值")
+    p.add_argument("--anchor_loss_weight", type=float, default=None,
+                   help="query 空间锚点与 GT 曲线中心的对齐损失权重；None 表示使用 loss_profile 默认值")
+    p.add_argument("--query_diversity_loss_weight", type=float, default=None,
+                   help="高分 query polyline 去重约束权重；None 表示使用 loss_profile 默认值")
+    p.add_argument(
+        "--loss_profile",
+        choices=["stage1", "full"],
+        default="full",
+        help="stage1=stable warm-up for masks/instances/polylines; full=all chart losses",
+    )
+    p.add_argument(
+        "--label_schema",
+        choices=["curve_legend", "full"],
+        default="curve_legend",
+        help="curve_legend=仅使用 curve_id/legend_id 标注；full=允许 style/layering/grid/EFD 等研究备用头",
+    )
+    p.add_argument("--strict_curve_labels", action="store_true", default=False,
+                   help="只把显式 curve/series/trace 标签当作曲线；用于排除被导出的轴线/网格/文字线段")
+    p.add_argument(
+        "--enable_digitization_eval",
+        action="store_true",
+        default=False,
+        help="Enable final axis-calibrated digitization metrics; off during curve-only training.",
+    )
+    p.add_argument("--eval_score_thresh", type=float, default=0.24,
+                   help="验证/EMA 指标使用的实例 score 阈值；v2 默认更严格，减少低质量 query")
+    p.add_argument("--eval_mask_thresh", type=float, default=0.65,
+                   help="验证/EMA 指标使用的 mask 二值阈值；v2 默认更严格，减少 thick-mask 噪声")
+    p.add_argument("--eval_top_k", type=int, default=12,
+                   help="验证/推理后处理最多保留的 query 数；建议接近最大曲线数+1~2")
+    p.add_argument("--eval_quality_power", type=float, default=0.60,
+                   help="后处理 score 中 quality 的幂；v2 提高 quality 排序作用以抑制低质量 query")
     p.add_argument("--style_head", action="store_true", default=False,
                    help="启用每实例 style 分类头（需要 instance_styles 标注）")
     p.add_argument("--num_styles", type=int, default=5,
@@ -143,7 +198,9 @@ def parse_args() -> argparse.Namespace:
                    help="使用 AMP 混合精度（默认开启）")
     p.add_argument("--no_amp",   action="store_false", dest="amp")
     p.add_argument("--seed",     type=int, default=42)
-    p.add_argument("--log_every", type=int, default=20, help="每 N 步打印一次日志")
+    p.add_argument("--deterministic", action="store_true", default=False,
+                   help="启用更严格的可复现实验设置（可能降低训练速度）")
+    p.add_argument("--log_every", type=int, default=10, help="每 N 步打印一次日志")
     p.add_argument("--save_every", type=int, default=10, help="每 N epoch 保存一次检查点")
     p.add_argument("--multi_scale", action="store_true", default=False,
                    help="启用多尺度训练（每 epoch 随机选择分辨率）")
@@ -151,9 +208,9 @@ def parse_args() -> argparse.Namespace:
                    help="梯度累积步数（等效 batch_size = batch_size × accum_steps）")
 
     # 训练质量开关
-    p.add_argument("--ema_decay",        type=float, default=0.999,
+    p.add_argument("--ema_decay",        type=float, default=0.9995,
                    help="EMA decay 系数（小数据集推荐 0.999，大数据集可用 0.9999）")
-    p.add_argument("--loss_ramp_epochs", type=int,   default=10,
+    p.add_argument("--loss_ramp_epochs", type=int,   default=20,
                    help="前 N epoch 内将 boundary/cape/pcc/snake_offset 从 0 线性增至全权重（0=不调度）")
     p.add_argument("--grad_checkpoint",  action="store_true", default=False,
                    help="启用梯度检查点（显著节省显存，训练速度略降）")
@@ -166,7 +223,20 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--no_pcc",              action="store_true", help="[消融] 禁用 PCC 对比损失")
     p.add_argument("--no_snake_offset",     action="store_true", help="[消融] 禁用 Snake 偏移对齐损失")
     p.add_argument("--no_stem_skip",        action="store_true", help="[消融] 禁用 FPN H/2 stem skip")
-    p.add_argument("--no_grid_suppression", action="store_true", help="[消融] 禁用 additive grid bias")
+    grid_group = p.add_mutually_exclusive_group()
+    grid_group.add_argument(
+        "--grid_suppression",
+        dest="grid_suppression",
+        action="store_true",
+        help="启用 additive grid bias（默认关闭）",
+    )
+    grid_group.add_argument(
+        "--no_grid_suppression",
+        dest="grid_suppression",
+        action="store_false",
+        help="[兼容旧参数] 禁用 additive grid bias",
+    )
+    p.set_defaults(grid_suppression=None)
     return p.parse_args()
 
 
@@ -194,10 +264,18 @@ def _resolve_backbone_cfg(args) -> CurveSegConfig:
         backbone_cfg = replace(backbone_cfg, decoder_dim=int(args.decoder_dim))
     if getattr(args, "embed_dim", None) is not None:
         backbone_cfg = replace(backbone_cfg, embed_dim=int(args.embed_dim))
+    grid_suppression = getattr(args, "grid_suppression", None)
+    if getattr(args, "label_schema", "curve_legend") == "curve_legend":
+        grid_suppression = False
+    if grid_suppression is None:
+        if getattr(args, "no_grid_suppression", False):
+            grid_suppression = False
+        else:
+            grid_suppression = backbone_cfg.use_grid_suppression
     backbone_cfg = replace(
         backbone_cfg,
         use_stem_skip=not getattr(args, "no_stem_skip", False),
-        use_grid_suppression=not getattr(args, "no_grid_suppression", False),
+        use_grid_suppression=grid_suppression,
     )
     return backbone_cfg
 
@@ -211,21 +289,51 @@ def _resolve_sota_cfg(args, backbone_cfg: CurveSegConfig) -> CurveSOTAConfig:
 
     if getattr(args, "num_queries", None) is not None:
         sota_cfg = replace(sota_cfg, num_queries=int(args.num_queries))
+    if getattr(args, "query_layers", None) is not None:
+        sota_cfg = replace(sota_cfg, query_layers=int(args.query_layers))
+    if getattr(args, "align_topk", None) is not None:
+        sota_cfg = replace(sota_cfg, align_topk=int(args.align_topk))
+    if getattr(args, "cross_attn_topk", None) is not None:
+        sota_cfg = replace(sota_cfg, cross_attn_topk=int(args.cross_attn_topk))
+    if getattr(args, "dn_groups", None) is not None:
+        sota_cfg = replace(sota_cfg, dn_groups=int(args.dn_groups))
+    if getattr(args, "memory_bottleneck_ratio", None) is not None:
+        sota_cfg = replace(sota_cfg, memory_bottleneck_ratio=float(args.memory_bottleneck_ratio))
     if getattr(args, "legend_queries", None) is not None:
         sota_cfg = replace(sota_cfg, use_legend_queries=bool(args.legend_queries))
+    curve_legend_only = getattr(args, "label_schema", "curve_legend") == "curve_legend"
     return replace(
         sota_cfg,
         use_bato=not getattr(args, "no_bato", False),
         use_query_align=not getattr(args, "no_query_align", False),
         use_position_relation=not getattr(args, "no_position_relation", False),
-        use_style_head=bool(getattr(args, "style_head", False)),
-        use_layering_head=bool(getattr(args, "layering_head", False)),
-        use_efd_head=bool(getattr(args, "efd_head", False)),
+        use_style_head=False if curve_legend_only else bool(getattr(args, "style_head", False)),
+        use_layering_head=False if curve_legend_only else bool(getattr(args, "layering_head", False)),
+        use_efd_head=False if curve_legend_only else bool(getattr(args, "efd_head", False)),
+        use_polyline_head=not getattr(args, "no_polyline_head", False),
+        polyline_points=int(getattr(args, "polyline_points", sota_cfg.polyline_points)),
+        mask_logit_bias=float(getattr(args, "mask_logit_bias", sota_cfg.mask_logit_bias)),
         num_styles=int(getattr(args, "num_styles", sota_cfg.num_styles)),
     )
 
 
 def build_model_and_criterion(args) -> Tuple[nn.Module, nn.Module]:
+    if getattr(args, "label_schema", "curve_legend") == "curve_legend":
+        requested_unlabeled = [
+            name
+            for name, flag in (
+                ("style_head", getattr(args, "style_head", False)),
+                ("layering_head", getattr(args, "layering_head", False)),
+                ("efd_head", getattr(args, "efd_head", False)),
+                ("grid_suppression", getattr(args, "grid_suppression", None) is True),
+            )
+            if flag
+        ]
+        if requested_unlabeled:
+            print(
+                "[Config] label_schema=curve_legend: disabling unlabeled heads: "
+                + ", ".join(requested_unlabeled)
+            )
     backbone_cfg = _resolve_backbone_cfg(args)
 
     if args.model == "base":
@@ -234,6 +342,8 @@ def build_model_and_criterion(args) -> Tuple[nn.Module, nn.Module]:
         base_weights = CurveLossWeights()
         if getattr(args, "no_snake_offset", False):
             base_weights.snake_offset = 0.0
+        if not backbone_cfg.use_grid_suppression:
+            base_weights.grid = 0.0
         criterion = CurveInstanceLoss(embed_dim=backbone_cfg.embed_dim, weights=base_weights)
     else:
         sota_cfg = _resolve_sota_cfg(args, backbone_cfg)
@@ -249,8 +359,14 @@ def build_model_and_criterion(args) -> Tuple[nn.Module, nn.Module]:
             sota_weights.pcc = 0.0
         if getattr(args, "no_snake_offset", False):
             sota_weights.snake_offset = 0.0
+        if not backbone_cfg.use_grid_suppression:
+            sota_weights.grid = 0.0
         if not getattr(sota_cfg, "use_legend_queries", False):
             sota_weights.legend_contrastive = 0.0
+        if getattr(sota_cfg, "use_polyline_head", False):
+            sota_weights.polyline = float(getattr(args, "polyline_loss_weight", sota_weights.polyline))
+        else:
+            sota_weights.polyline = 0.0
         if getattr(sota_cfg, "use_style_head", False):
             sota_weights.style = float(getattr(args, "style_loss_weight", sota_weights.style))
         else:
@@ -263,9 +379,46 @@ def build_model_and_criterion(args) -> Tuple[nn.Module, nn.Module]:
             sota_weights.efd = float(getattr(args, "efd_loss_weight", sota_weights.efd))
         else:
             sota_weights.efd = 0.0
+        if getattr(args, "loss_profile", "full") == "stage1":
+            # Polyline-first probe: the project target is ordered coordinates for
+            # each curve.  Keep masks only as a weak localization scaffold and
+            # disable dense centerline/topology heads until the coordinate head
+            # proves it can learn stable trajectories.
+            sota_weights.no_object = 4.0
+            sota_weights.cls = 3.0
+            sota_weights.mask = 0.5
+            sota_weights.dice = 0.25
+            sota_weights.mask_area = 0.5
+            sota_weights.bg_mask = 1.2
+            sota_weights.quality = 0.8
+            sota_weights.polyline = float(getattr(args, "polyline_loss_weight", sota_weights.polyline))
+            sota_weights.anchor = 2.0
+            sota_weights.query_diversity = 0.03
+            sota_weights.aux = 0.01
+            sota_weights.dn_mask = 0.02
+            sota_weights.otm = 0.0
+            sota_weights.centerline = 0.0
+            sota_weights.centerline_area = 0.0
+            sota_weights.crossing = 0.0
+            sota_weights.boundary = 0.0
+            sota_weights.direction = 0.0
+            sota_weights.cape = 0.0
+            sota_weights.pcc = 0.0
+            sota_weights.snake_offset = 0.0
+            sota_weights.legend_contrastive = 0.0
+        if getattr(args, "bg_mask_loss_weight", None) is not None:
+            sota_weights.bg_mask = float(args.bg_mask_loss_weight)
+        if getattr(args, "centerline_area_loss_weight", None) is not None:
+            sota_weights.centerline_area = float(args.centerline_area_loss_weight)
+        if getattr(args, "anchor_loss_weight", None) is not None:
+            sota_weights.anchor = float(args.anchor_loss_weight)
+        if getattr(args, "query_diversity_loss_weight", None) is not None:
+            sota_weights.query_diversity = float(args.query_diversity_loss_weight)
         use_uncertainty_weighting = getattr(args, "preset", "chart") == "legacy"
+        matcher_weights = MatcherWeights(cls=1.0, mask=0.25, dice=0.25, polyline=20.0, anchor=4.0)
         criterion = CurveSOTACriterion(
             weights=sota_weights,
+            matcher_weights=matcher_weights,
             legend_contrastive_tau=sota_cfg.legend_contrastive_tau,
             use_uncertainty_weighting=use_uncertainty_weighting,
         )
@@ -335,12 +488,20 @@ def build_optimizer_scheduler(
         eps=1e-8,
     )
 
-    total_steps = args.epochs * steps_per_epoch
-    warmup_steps = args.warmup_epochs * steps_per_epoch
+    # Scheduler steps once per optimizer update. With gradient accumulation,
+    # optimizer updates are fewer than dataloader batches; using raw batch count
+    # makes warmup much longer than requested and keeps LR near zero for too long.
+    accum_steps = max(1, int(getattr(args, "accum_steps", 1)))
+    update_steps_per_epoch = max(1, (steps_per_epoch + accum_steps - 1) // accum_steps)
+    total_steps = args.epochs * update_steps_per_epoch
+    warmup_steps = args.warmup_epochs * update_steps_per_epoch
 
     def lr_lambda(step: int) -> float:
         if step < warmup_steps:
-            return step / max(1, warmup_steps)
+            # Start from a small non-zero LR. This avoids an all-zero first
+            # optimizer update and makes logs/progress easier to diagnose,
+            # especially with AMP and gradient accumulation.
+            return max(0.02, (step + 1) / max(1, warmup_steps))
         progress = (step - warmup_steps) / max(1, total_steps - warmup_steps)
         # 余弦退火，最低 lr = 1e-6
         cosine = 0.5 * (1.0 + torch.cos(torch.tensor(progress * 3.14159)).item())
@@ -362,7 +523,8 @@ def forward_step(
     device: torch.device,
     use_amp: bool,
     legend_patches: Optional[list] = None,
-) -> Tensor:
+    legend_ids: Optional[list] = None,
+) -> Dict[str, Tensor]:
     images = images.to(device, non_blocking=True)
     targets = {k: v.to(device, non_blocking=True) for k, v in targets.items()}
 
@@ -371,6 +533,11 @@ def forward_step(
         legend_patches = [
             p.to(device, non_blocking=True) if p is not None else None
             for p in legend_patches
+        ]
+    if legend_ids is not None:
+        legend_ids = [
+            ids.to(device, non_blocking=True) if ids is not None else None
+            for ids in legend_ids
         ]
 
     # autocast is device-aware: CUDA uses fp16, CPU uses bfloat16 (or no-op if disabled)
@@ -383,14 +550,15 @@ def forward_step(
             else:
                 instance_targets = None
             outputs = model(images, instance_targets=instance_targets,
-                            legend_patches=legend_patches)
+                            legend_patches=legend_patches,
+                            legend_ids=legend_ids)
             losses = criterion(outputs, targets)
         else:
             # Base 模型
             outputs = model(images)
             losses = criterion(outputs, targets)
 
-    return losses["total"]
+    return losses
 
 
 # ---------------------------------------------------------------------------
@@ -404,6 +572,11 @@ def validate(
     val_loader: DataLoader,
     device: torch.device,
     use_amp: bool,
+    enable_digitization_eval: bool = False,
+    eval_score_thresh: float = 0.24,
+    eval_mask_thresh: float = 0.65,
+    eval_top_k: int = 12,
+    eval_quality_power: float = 0.60,
 ) -> Dict[str, float]:
     was_training = model.training
     model.eval()
@@ -414,11 +587,17 @@ def validate(
         images_d = images.to(device, non_blocking=True)
         # Extract legend_patches before moving targets to device (they're per-image lists)
         legend_patches = targets.pop("legend_patches", None)
+        legend_ids = targets.pop("legend_ids", None)
         targets_d = {k: v.to(device, non_blocking=True) for k, v in targets.items()}
         if legend_patches is not None:
             legend_patches = [
                 p.to(device, non_blocking=True) if p is not None else None
                 for p in legend_patches
+            ]
+        if legend_ids is not None:
+            legend_ids = [
+                ids.to(device, non_blocking=True) if ids is not None else None
+                for ids in legend_ids
             ]
 
         # Single forward pass: compute outputs once, derive both loss and metrics
@@ -426,7 +605,8 @@ def validate(
         with amp_ctx:
             if isinstance(model, CurveSOTAQueryNet):
                 outputs = model(images_d, instance_targets=None,
-                                legend_patches=legend_patches)
+                                legend_patches=legend_patches,
+                                legend_ids=legend_ids)
             else:
                 outputs = model(images_d)
             losses = criterion(outputs, targets_d)
@@ -434,7 +614,16 @@ def validate(
         total_loss += losses["total"].item()
         count += 1
 
-        batch_metrics = evaluate_batch(outputs, targets_d, device)
+        batch_metrics = evaluate_batch(
+            outputs,
+            targets_d,
+            device,
+            score_thresh=eval_score_thresh,
+            mask_thresh=eval_mask_thresh,
+            top_k=eval_top_k,
+            quality_power=eval_quality_power,
+            enable_digitization_metrics=enable_digitization_eval,
+        )
         all_metrics.append(batch_metrics)
 
     # restore original training state (EMA shadow stays eval, training model goes back)
@@ -469,7 +658,32 @@ def save_checkpoint(
     }
     if ema is not None:
         ckpt["ema"] = ema.state_dict()
+    if hasattr(model, "cfg") and is_dataclass(model.cfg):
+        ckpt["model_cfg"] = asdict(model.cfg)
     torch.save(ckpt, path)
+
+
+def load_model_state_compatible(
+    model: nn.Module,
+    state_dict: dict,
+    label: str = "Model",
+) -> None:
+    """Load matching checkpoint tensors and leave new/mismatched heads initialized."""
+    current = model.state_dict()
+    compatible = {}
+    skipped = []
+    for key, value in state_dict.items():
+        if key in current and current[key].shape == value.shape:
+            compatible[key] = value
+        else:
+            skipped.append(key)
+    missing, unexpected = model.load_state_dict(compatible, strict=False)
+    if skipped or missing or unexpected:
+        print(
+            f"[{label}] compatible load: "
+            f"loaded={len(compatible)}, skipped={len(skipped)}, "
+            f"missing={len(missing)}, unexpected={len(unexpected)}"
+        )
 
 
 def load_checkpoint(
@@ -482,15 +696,27 @@ def load_checkpoint(
     ema: Optional[ModelEMA] = None,
 ) -> Tuple[int, float]:
     ckpt = torch.load(path, map_location=device, weights_only=False)
-    model.load_state_dict(ckpt["model"])
+    load_model_state_compatible(model, ckpt["model"], label="Resume")
     if optimizer and "optimizer" in ckpt:
-        optimizer.load_state_dict(ckpt["optimizer"])
+        try:
+            optimizer.load_state_dict(ckpt["optimizer"])
+        except ValueError as exc:
+            print(f"[Resume] optimizer state skipped: {exc}")
     if scheduler and "scheduler" in ckpt:
-        scheduler.load_state_dict(ckpt["scheduler"])
+        try:
+            scheduler.load_state_dict(ckpt["scheduler"])
+        except Exception as exc:
+            print(f"[Resume] scheduler state skipped: {exc}")
     if scaler and "scaler" in ckpt:
-        scaler.load_state_dict(ckpt["scaler"])
+        try:
+            scaler.load_state_dict(ckpt["scaler"])
+        except Exception as exc:
+            print(f"[Resume] scaler state skipped: {exc}")
     if ema is not None and "ema" in ckpt:
-        ema.load_state_dict(ckpt["ema"])
+        try:
+            ema.load_state_dict(ckpt["ema"])
+        except RuntimeError:
+            load_model_state_compatible(ema.shadow, ckpt["ema"], label="Resume EMA")
     epoch = ckpt.get("epoch", 0)
     best_val_loss = ckpt.get("best_val_loss", float("inf"))
     print(f"[Resume] 已从 epoch {epoch} 恢复，best_val_loss={best_val_loss:.4f}")
@@ -501,7 +727,7 @@ def load_checkpoint(
 # 主训练循环
 # ---------------------------------------------------------------------------
 
-def _set_seed(seed: int) -> None:
+def _set_seed(seed: int, deterministic: bool = False) -> None:
     """Set all random seeds for reproducibility."""
     import random as _random
     import numpy as _np
@@ -510,10 +736,13 @@ def _set_seed(seed: int) -> None:
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
+    if deterministic:
+        torch.backends.cudnn.benchmark = False
+        torch.backends.cudnn.deterministic = True
 
 
 def train(args) -> None:
-    _set_seed(args.seed)
+    _set_seed(args.seed, deterministic=getattr(args, "deterministic", False))
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"[Train] 设备: {device}  AMP: {args.amp}")
 
@@ -526,6 +755,8 @@ def train(args) -> None:
         num_workers=args.num_workers,
         stroke_width=args.stroke_width,
         multi_scale=args.multi_scale,
+        strict_curve_labels=args.strict_curve_labels,
+        polyline_points=args.polyline_points,
     )
     steps_per_epoch = len(train_loader)
     print(f"[Train] 训练集: {len(train_loader.dataset)} 张  "
@@ -545,7 +776,7 @@ def train(args) -> None:
     scaler = torch.amp.GradScaler("cuda", enabled=_amp_enabled)
 
     # ---- EMA ----
-    ema_decay = getattr(args, "ema_decay", 0.999)
+    ema_decay = getattr(args, "ema_decay", 0.9995)
     ema = ModelEMA(model, decay=ema_decay)
     print(f"[EMA] 已创建 EMA shadow model (decay={ema_decay})")
 
@@ -588,37 +819,56 @@ def train(args) -> None:
 
             # Extract legend_patches before moving targets to device (per-image lists)
             legend_patches = targets.pop("legend_patches", None)
+            legend_ids = targets.pop("legend_ids", None)
 
             # 前向 + AMP
-            loss = forward_step(model, criterion, images, targets, device, _amp_enabled,
-                                legend_patches=legend_patches)
-            loss = loss / accum_steps  # normalize for gradient accumulation
+            losses = forward_step(
+                model,
+                criterion,
+                images,
+                targets,
+                device,
+                _amp_enabled,
+                legend_patches=legend_patches,
+                legend_ids=legend_ids,
+            )
+            raw_loss = losses["total"]
+            loss = raw_loss / accum_steps  # normalize for gradient accumulation
 
             # 反向
             scaler.scale(loss).backward()
 
             # Gradient accumulation: only step every accum_steps
             if (step + 1) % accum_steps == 0 or (step + 1) == steps_per_epoch:
-                # 梯度裁剪（SSM 的梯度容易爆炸，必须设置）
+                # Unscale before clipping. Clipping scaled AMP gradients can
+                # shrink the real update almost to zero.
                 scaler.unscale_(optimizer)
                 nn.utils.clip_grad_norm_(model.parameters(), max_norm=args.grad_clip)
 
+                scale_before = scaler.get_scale()
                 scaler.step(optimizer)
                 scaler.update()
+                optimizer_stepped = (not _amp_enabled) or (scaler.get_scale() >= scale_before)
                 optimizer.zero_grad()
-                scheduler.step()
+                if optimizer_stepped:
+                    scheduler.step()
+                    ema.update(model)
 
-                # EMA 更新
-                ema.update(model)
-
-            epoch_loss += loss.item() * accum_steps  # undo normalization for logging
+            epoch_loss += raw_loss.item()
 
             if step % args.log_every == 0:
                 lr_now = optimizer.param_groups[0]["lr"]
+                detail_keys = ("cls", "polyline", "anchor", "quality", "bg_mask", "mask", "dice")
+                detail = "  ".join(
+                    f"{k}:{float(losses[k].detach().float().cpu()):.3f}"
+                    for k in detail_keys
+                    if k in losses
+                )
                 print(f"  Epoch [{epoch+1}/{args.epochs}]  "
                       f"Step [{step+1}/{steps_per_epoch}]  "
-                      f"Loss: {loss.item() * accum_steps:.4f}  "
-                      f"LR: {lr_now:.2e}")
+                      f"Loss: {raw_loss.item():.4f}  "
+                      f"LR: {lr_now:.2e}"
+                      + (f"  {detail}" if detail else ""))
 
         avg_loss = epoch_loss / steps_per_epoch
         elapsed = time.time() - t0
@@ -628,7 +878,18 @@ def train(args) -> None:
         # ---- 验证（使用 EMA shadow model）----
         val_metrics: Dict[str, float] = {}
         if val_loader is not None:
-            val_metrics = validate(ema.shadow, criterion, val_loader, device, _amp_enabled)
+            val_metrics = validate(
+                ema.shadow,
+                criterion,
+                val_loader,
+                device,
+                _amp_enabled,
+                enable_digitization_eval=args.enable_digitization_eval,
+                eval_score_thresh=args.eval_score_thresh,
+                eval_mask_thresh=args.eval_mask_thresh,
+                eval_top_k=args.eval_top_k,
+                eval_quality_power=args.eval_quality_power,
+            )
             metric_str = "  ".join(f"{k}={v:.4f}" for k, v in val_metrics.items())
             print(f"  [Val-EMA] {metric_str}")
 
@@ -668,7 +929,10 @@ def infer_single(
     checkpoint_path: str,
     model_type: str = "sota",
     img_size: int = 512,
-    score_thresh: float = 0.4,
+    score_thresh: float = 0.24,
+    mask_thresh: float = 0.65,
+    top_k: int = 12,
+    quality_power: float = 0.60,
 ) -> None:
     """对单张图片做推理并保存可视化结果。"""
     import cv2 as cv2_vis
@@ -684,16 +948,45 @@ def infer_single(
         decoder_dim=None,
         embed_dim=None,
         num_queries=None,
+        query_layers=None,
+        align_topk=None,
+        cross_attn_topk=None,
+        dn_groups=None,
+        memory_bottleneck_ratio=None,
+        polyline_points=192,
+        no_polyline_head=False,
+        mask_logit_bias=-2.0,
         legend_queries=None,
+        no_bato=False,
+        no_query_align=False,
+        no_position_relation=False,
+        style_head=False,
+        layering_head=False,
+        efd_head=False,
+        num_styles=5,
+        strict_curve_labels=False,
+        label_schema="curve_legend",
+        grid_suppression=None,
+        no_grid_suppression=False,
+        no_stem_skip=False,
+        polyline_loss_weight=15.0,
+        style_loss_weight=0.5,
+        layering_loss_weight=0.3,
+        efd_loss_weight=0.05,
+        loss_profile="stage1",
+        bg_mask_loss_weight=1.2,
+        centerline_area_loss_weight=0.0,
+        anchor_loss_weight=2.0,
+        query_diversity_loss_weight=0.03,
     )
     model, _ = build_model_and_criterion(args_dummy)
     ckpt = torch.load(checkpoint_path, map_location=device, weights_only=False)
     # prefer EMA weights if available
     if "ema" in ckpt:
-        model.load_state_dict(ckpt["ema"])
+        load_model_state_compatible(model, ckpt["ema"], label="Infer EMA")
         print("[Infer] 使用 EMA 权重")
     else:
-        model.load_state_dict(ckpt["model"])
+        load_model_state_compatible(model, ckpt["model"], label="Infer")
     model = model.to(device).eval()
 
     # 预处理
@@ -709,17 +1002,25 @@ def infer_single(
     with torch.no_grad():
         outputs = model(image_t)
 
-    # 取 composed_mask（base）或 pred_masks（sota）
+    # 取 composed_mask（base）或使用与验证一致的 SOTA 后处理
     if "composed_mask" in outputs:
         mask = outputs["composed_mask"][0, 0].cpu().numpy()
     else:
-        scores = outputs["pred_logits"][0].softmax(-1)[:, 1]
-        pred_masks = torch.sigmoid(outputs["pred_masks"][0])
-        top_idx = (scores > score_thresh).nonzero(as_tuple=True)[0]
-        if top_idx.numel() == 0:
+        from curve_sota_query_seg import InferenceConfig, postprocess_curve_instances
+
+        instance_result = postprocess_curve_instances(
+            outputs,
+            InferenceConfig(
+                score_thresh=score_thresh,
+                mask_thresh=mask_thresh,
+                top_k=top_k,
+                quality_power=quality_power,
+            ),
+        )[0]
+        if instance_result["masks"].numel() == 0:
             print("未检测到曲线")
             return
-        mask = pred_masks[top_idx].max(0).values.cpu().numpy()
+        mask = instance_result["masks"].any(dim=0).float().cpu().numpy()
 
     # 可视化
     mask_u8 = (mask * 255).astype(np.uint8)

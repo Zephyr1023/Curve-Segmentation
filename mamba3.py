@@ -713,12 +713,15 @@ def segsum(x: Tensor, device: Device = None) -> Tensor:
 
     Source: Mamba-2 (Dao & Gu, 2024)
     """
+    # Modules are often constructed on CPU and moved later via model.to(device).
+    # In that case self.device can stay None/CPU while x is already on CUDA.
+    mask_device = x.device
     T = x.size(-1)
     x = repeat(x, "... d -> ... d e", e=T)
-    mask = torch.tril(torch.ones(T, T, dtype=torch.bool, device=device), diagonal=-1)
+    mask = torch.tril(torch.ones(T, T, dtype=torch.bool, device=mask_device), diagonal=-1)
     x = x.masked_fill(~mask, 0)
     x_segsum = torch.cumsum(x, dim=-2)
-    mask = torch.tril(torch.ones(T, T, dtype=torch.bool, device=device), diagonal=0)
+    mask = torch.tril(torch.ones(T, T, dtype=torch.bool, device=mask_device), diagonal=0)
     x_segsum = x_segsum.masked_fill(~mask, -torch.inf)
     return x_segsum
 
@@ -927,4 +930,3 @@ def create_toy_model(
         elif p.dim() >= 2:
             nn.init.normal_(p, std=0.02)
     return model
-

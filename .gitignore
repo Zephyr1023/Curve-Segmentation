@@ -30,6 +30,8 @@ dist/
 
 # Training outputs and checkpoints
 checkpoints/
+checkpoints*/
+training_logs/
 outputs/
 runs/
 wandb/
@@ -41,3 +43,12 @@ logs/
 # Generated debug / inference files
 dataset_debug.png
 *_pred.jpg
+accuracy_vis/
+accuracy_vis*/
+
+# Local datasets and temporary packaging workspaces
+全部数据_split/
+第二次训练/
+github_upload_package/
+github_push_work/
+.tmp*/

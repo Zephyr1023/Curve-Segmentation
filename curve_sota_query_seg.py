@@ -363,9 +363,15 @@ class CurveQueryDecoder(nn.Module):
         use_style_head: bool = False,
         use_efd_head: bool = False,
         use_legend_queries: bool = True,
+        use_polyline_head: bool = True,
+        polyline_points: int = 192,
+        mask_logit_bias: float = -2.0,
     ):
         super().__init__()
         self.use_query_routing = use_query_routing
+        # Negative logit bias makes initial query masks background-favouring.
+        # This prevents early sigmoid(mask) ~= 0.5 from flooding the image.
+        self.mask_logit_bias = float(mask_logit_bias)
         self.query_feat = nn.Embedding(num_queries, d_model)
         self.query_pos = nn.Embedding(num_queries, d_model)
         self.layers = nn.ModuleList(
@@ -398,9 +404,28 @@ class CurveQueryDecoder(nn.Module):
             [nn.Sequential(nn.LayerNorm(d_model), nn.Linear(d_model, 1)) for _ in range(num_layers)]
         )
         self.class_head = nn.Linear(d_model, 2)  # background / curve
+        # Start conservatively: unmatched learned queries are slightly biased to background.
+        nn.init.zeros_(self.class_head.bias)
+        with torch.no_grad():
+            # Retrain-v2: less background-biased than v1 so curve query scores can rise.
+            self.class_head.bias[0].fill_(0.5)
+            self.class_head.bias[1].fill_(-0.5)
         # Style head is optional: only create when style annotations exist (use_style_head=True)
         self.style_head = nn.Linear(d_model, num_styles) if use_style_head else None
         self.quality_head = nn.Linear(d_model, 1)
+        # Start neutral; quality is used for ranking but should not suppress all queries early.
+        nn.init.constant_(self.quality_head.bias, 0.0)
+        self.polyline_points = int(polyline_points)
+        self.polyline_head = (
+            nn.Sequential(
+                nn.LayerNorm(d_model),
+                nn.Linear(d_model, d_model),
+                nn.GELU(),
+                nn.Linear(d_model, self.polyline_points * 2),
+            )
+            if use_polyline_head else None
+        )
+        self.polyline_anchor_eps = 1e-4
         self.mask_embed = nn.Sequential(
             nn.Linear(d_model, d_model),
             nn.GELU(),
@@ -418,11 +443,17 @@ class CurveQueryDecoder(nn.Module):
             if use_efd_head else None
         )
 
-    def _predict(self, q: Tensor, mask_feat: Tensor, out_hw: Tuple[int, int]) -> Dict[str, Tensor]:
+    def _predict(
+        self,
+        q: Tensor,
+        mask_feat: Tensor,
+        out_hw: Tuple[int, int],
+        anchor_points: Optional[Tensor] = None,
+    ) -> Dict[str, Tensor]:
         pred_logits = self.class_head(q)
         pred_quality = self.quality_head(q).squeeze(-1)
         kernel = self.mask_embed(q)
-        pred_masks = torch.einsum("bqc,bchw->bqhw", kernel, mask_feat)
+        pred_masks = torch.einsum("bqc,bchw->bqhw", kernel, mask_feat) + self.mask_logit_bias
         if pred_masks.shape[-2:] != out_hw:
             pred_masks = F.interpolate(pred_masks, size=out_hw, mode="bilinear", align_corners=False)
         out: Dict[str, Tensor] = {
@@ -430,6 +461,20 @@ class CurveQueryDecoder(nn.Module):
             "pred_quality": pred_quality,
             "pred_masks": pred_masks,
         }
+        if self.polyline_head is not None:
+            # Coordinates are normalized to [0, 1].  When a spatial anchor is
+            # available, predict a logit residual around that anchor instead of
+            # regressing absolute coordinates from an ungrounded query vector.
+            raw = self.polyline_head(q).view(q.shape[0], q.shape[1], self.polyline_points, 2)
+            if anchor_points is not None:
+                eps = float(self.polyline_anchor_eps)
+                anchor = anchor_points.clamp(eps, 1.0 - eps)
+                anchor_logits = torch.logit(anchor).unsqueeze(2)
+                pred_poly = torch.sigmoid(anchor_logits + raw)
+                out["pred_ref_points"] = anchor_points.clamp(0.0, 1.0)
+            else:
+                pred_poly = torch.sigmoid(raw)
+            out["pred_polylines"] = pred_poly
         if self.efd_head is not None:
             out["pred_efd"] = self.efd_head(q)
         if self.style_head is not None:
@@ -443,6 +488,7 @@ class CurveQueryDecoder(nn.Module):
         out_hw: Tuple[int, int],
         dn_q: Optional[Tensor] = None,   # (B, N_dn, C) denoising queries, training only
         content_init: Optional[Tensor] = None,  # (B, Q, C) mask-enhanced query init
+        anchor_points: Optional[Tensor] = None,  # (B, Q, 2) spatial query anchors in [0, 1]
         legend_init: Optional[Tensor] = None,   # (B, N_leg, C) legend query encodings (A)
         legend_valid: Optional[Tensor] = None,  # (B, N_leg) bool — valid legend items (E)
         legend_color_biases: Optional[List[Tensor]] = None,  # LCAB: 3×(B,Q,HW_k)
@@ -455,6 +501,8 @@ class CurveQueryDecoder(nn.Module):
         # content-aware features from preliminary mask predictions
         if content_init is not None:
             q = q + content_init
+
+        anchor_all = anchor_points
 
         # Innovation A + E: legend query initialisation with adaptive gate.
         # Gate collapses to 0 for missing legends → safe fallback to learned q.
@@ -470,6 +518,9 @@ class CurveQueryDecoder(nn.Module):
             dn_pos = torch.zeros_like(dn_q)
             q = torch.cat([dn_q, q], dim=1)
             q_pos = torch.cat([dn_pos, q_pos], dim=1)
+            if anchor_all is not None:
+                dn_anchor = self.ref_point_head(dn_q.detach())
+                anchor_all = torch.cat([dn_anchor, anchor_all], dim=1)
 
         # Pad LCAB with zeros for DN query positions so bias shape matches Q_total
         lcab = legend_color_biases
@@ -486,7 +537,7 @@ class CurveQueryDecoder(nn.Module):
             if i == 0 and self.bato is not None:
                 memory = self.bato(q, memory)
             # Position relation bias (if enabled)
-            ref_pts = self.ref_point_head(q)  # (B, N_dn+Q, 2)
+            ref_pts = anchor_all if anchor_all is not None else self.ref_point_head(q)  # (B, N_dn+Q, 2)
             attn_bias = self.position_relation(ref_pts) if self.position_relation is not None else None
             # LCAB: select bias for this layer's memory level
             cross_bias = lcab[i % len(lcab)] if lcab is not None else None
@@ -499,7 +550,7 @@ class CurveQueryDecoder(nn.Module):
                 q = route * q_new + (1.0 - route) * q
             else:
                 q = q_new
-            aux.append(self._predict(q, mask_feat, out_hw))
+            aux.append(self._predict(q, mask_feat, out_hw, anchor_points=anchor_all))
 
         out = aux[-1]
         out["aux_outputs"] = aux[:-1]
@@ -509,7 +560,10 @@ class CurveQueryDecoder(nn.Module):
 
         # Split denoising predictions from main predictions
         if n_dn > 0:
-            _q_keys = ("pred_logits", "pred_masks", "pred_style_logits", "pred_quality", "pred_efd")
+            _q_keys = (
+                "pred_logits", "pred_masks", "pred_style_logits", "pred_quality",
+                "pred_efd", "pred_polylines", "pred_ref_points",
+            )
             out["dn_outputs"] = {k: out[k][:, :n_dn] for k in _q_keys if k in out}
             for k in _q_keys:
                 if k in out:
@@ -528,17 +582,17 @@ class CurveSOTAConfig:
     backbone: CurveSegConfig = field(default_factory=CurveSegConfig)
     use_hsv_features: bool = True
     use_gradient_features: bool = True
-    num_queries: int = 40
+    num_queries: int = 128
     num_styles: int = 5
-    query_layers: int = 4
+    query_layers: int = 5
     query_heads: int = 8
     query_dropout: float = 0.1
     query_ff_mult: int = 4
-    align_topk: int = 48
-    cross_attn_topk: int = 384   # sparse KV selection for cross-attn (0=disable)
+    align_topk: int = 64
+    cross_attn_topk: int = 512   # sparse KV selection for cross-attn (0=disable)
     use_query_routing: bool = True
     memory_bottleneck_ratio: float = 0.375
-    dn_groups: int = 1          # number of denoising query groups per image
+    dn_groups: int = 2          # number of denoising query groups per image
     dn_noise_scale: float = 0.3  # Gaussian noise std for DN query initialization
     # Ablation config flags (Improvement 3 & 11)
     use_bato: bool = True               # BATO memory reweighting (layer 0)
@@ -548,6 +602,9 @@ class CurveSOTAConfig:
     use_style_head: bool = False         # Per-instance curve style classification
     use_layering_head: bool = False      # Curve layering order prediction (needs layering GT)
     use_efd_head: bool = False           # EFD contour regularisation head (only useful when efd loss enabled)
+    use_polyline_head: bool = True       # Direct ordered coordinate trace per query
+    polyline_points: int = 192           # Number of normalized (x,y) points predicted per curve
+    mask_logit_bias: float = -2.0        # Negative bias to suppress early whole-image masks
     # Legend-guided innovations (A, LCAB, C, E)
     use_legend_queries: bool = True      # Legend-conditioned charts benefit from legend-guided query init
     lcab_temperature: float = 50.0       # LCAB: Lab colour similarity sharpness (larger=sharper)
@@ -581,8 +638,10 @@ class CurveSOTAQueryNet(nn.Module):
       - pred_logits: (B,Q,2)
       - pred_masks: (B,Q,H,W)
       - pred_quality: (B,Q)
+      - pred_polylines: (B,Q,K,2), normalized ordered coordinate traces
       - aux_outputs: list of decoder layer predictions
-      - centerline_logits, crossing_logits, boundary_logits, direction_vectors, grid_logits
+      - centerline_logits, crossing_logits, boundary_logits, direction_vectors
+      - grid_logits: (B,1,H,W), only when grid suppression is enabled
 
     Output (optional, when enabled in CurveSOTAConfig):
       - pred_style_logits: (B,Q,S)   — requires use_style_head=True
@@ -603,13 +662,16 @@ class CurveSOTAQueryNet(nn.Module):
                 if self.backbone_cfg.use_stem_skip else None
             ),
         )
-        self.grid_branch = GridSuppressionBranch(
-            (
-                self.backbone_cfg.encoder_dims[0],
-                self.backbone_cfg.encoder_dims[1],
-                self.backbone_cfg.encoder_dims[2],
-            ),
-            decoder_dim=self.backbone_cfg.decoder_dim,
+        self.grid_branch = (
+            GridSuppressionBranch(
+                (
+                    self.backbone_cfg.encoder_dims[0],
+                    self.backbone_cfg.encoder_dims[1],
+                    self.backbone_cfg.encoder_dims[2],
+                ),
+                decoder_dim=self.backbone_cfg.decoder_dim,
+            )
+            if self.backbone_cfg.use_grid_suppression else None
         )
         # Learnable scale for grid additive bias (starts at 0 for stable init, M5)
         self.grid_scale = nn.Parameter(torch.zeros(1)) if self.backbone_cfg.use_grid_suppression else None
@@ -630,6 +692,9 @@ class CurveSOTAQueryNet(nn.Module):
             use_style_head=cfg.use_style_head,
             use_efd_head=cfg.use_efd_head,
             use_legend_queries=cfg.use_legend_queries,
+            use_polyline_head=cfg.use_polyline_head,
+            polyline_points=cfg.polyline_points,
+            mask_logit_bias=cfg.mask_logit_bias,
         )
         # Innovation A: legend patch encoder (Lab colour + FFT line-style → d_model)
         self.legend_encoder = (
@@ -671,6 +736,18 @@ class CurveSOTAQueryNet(nn.Module):
             nn.Conv2d(d // 2, cfg.num_queries, 1),
         )
         self.query_init_proj = nn.Linear(d, d)
+        self.query_coord_proj = nn.Sequential(
+            nn.Linear(2, d),
+            nn.GELU(),
+            nn.Linear(d, d),
+        )
+
+    @staticmethod
+    def _normalized_xy_grid(h: int, w: int, device: torch.device, dtype: torch.dtype) -> Tensor:
+        ys = torch.linspace(0.0, 1.0, h, device=device, dtype=dtype)
+        xs = torch.linspace(0.0, 1.0, w, device=device, dtype=dtype)
+        yy, xx = torch.meshgrid(ys, xs, indexing="ij")
+        return torch.stack([xx.reshape(-1), yy.reshape(-1)], dim=-1)
 
     def _augment_input(self, images: Tensor) -> Tensor:
         feats = [images]
@@ -725,6 +802,7 @@ class CurveSOTAQueryNet(nn.Module):
         images: Tensor,
         instance_targets: Optional[List[Dict[str, Tensor]]] = None,  # for DN during training
         legend_patches: Optional[List[Optional[Tensor]]] = None,     # B × Optional[(N_i,3,H,W)]
+        legend_ids: Optional[List[Optional[Tensor]]] = None,         # B x Optional[(N_i,)]
     ) -> Dict[str, Tensor]:
         out_hw = images.shape[-2:]
         x = self._augment_input(images)
@@ -734,8 +812,10 @@ class CurveSOTAQueryNet(nn.Module):
             stem_feat=stem_half if self.backbone_cfg.use_stem_skip else None,
         )
 
-        grid_bias, grid_logits_low = self.grid_branch((f1, f2, f3))
-        if self.grid_scale is not None:
+        grid_logits_low: Optional[Tensor] = None
+        if self.grid_branch is not None:
+            grid_bias, grid_logits_low = self.grid_branch((f1, f2, f3))
+        if self.grid_scale is not None and self.grid_branch is not None:
             if grid_bias.shape[-2:] != fused.shape[-2:]:
                 grid_bias = F.interpolate(
                     grid_bias, size=fused.shape[-2:], mode="bilinear", align_corners=False
@@ -758,7 +838,14 @@ class CurveSOTAQueryNet(nn.Module):
         attn_maps = attn_maps.flatten(2).softmax(dim=2)  # (B, Q, H'W')
         feat_flat = rearrange(fused, "b c h w -> b c (h w)")  # (B, C, H'W')
         content_init = torch.einsum("bqn,bcn->bqc", attn_maps, feat_flat)
-        content_init = self.query_init_proj(content_init)  # (B, Q, C)
+        grid = self._normalized_xy_grid(
+            fused.shape[-2], fused.shape[-1], fused.device, fused.dtype
+        )
+        query_anchors = torch.einsum("bqn,nc->bqc", attn_maps, grid).clamp(0.0, 1.0)
+        content_init = (
+            self.query_init_proj(content_init)
+            + self.query_coord_proj(query_anchors)
+        )  # (B, Q, C)
 
         # ── Legend-guided innovations (A, LCAB, C, E) ────────────────────────
         legend_init: Optional[Tensor] = None
@@ -766,6 +853,7 @@ class CurveSOTAQueryNet(nn.Module):
         legend_color_biases: Optional[List[Tensor]] = None
         legend_feats_out: Optional[Tensor] = None   # exposed for criterion (loss C)
         legend_modality_out: Optional[Tensor] = None
+        legend_ids_out: Optional[Tensor] = None
 
         if legend_patches is not None and self.legend_encoder is not None:
             B = images.shape[0]
@@ -780,6 +868,7 @@ class CurveSOTAQueryNet(nn.Module):
                 leg_q = images.new_zeros(B, max_n, d)           # (B, N_max, D)
                 leg_v = images.new_zeros(B, max_n, dtype=torch.bool)  # valid mask
                 leg_m = images.new_zeros(B, max_n, 3)           # (B, N_max, 3)
+                leg_ids = torch.full((B, max_n), -1, dtype=torch.long, device=device)
                 lab_means: List[Optional[Tensor]] = []
                 modality_weights: List[Optional[Tensor]] = []
 
@@ -799,6 +888,11 @@ class CurveSOTAQueryNet(nn.Module):
                     leg_q[b_idx, :n_i] = enc["fused"]
                     leg_v[b_idx, :n_i] = True
                     leg_m[b_idx, :n_i] = enc["modality_weights"]
+                    if legend_ids is not None and b_idx < len(legend_ids) and legend_ids[b_idx] is not None:
+                        ids_i = legend_ids[b_idx].to(device=device, dtype=torch.long)[:n_i]
+                    else:
+                        ids_i = torch.arange(1, n_i + 1, dtype=torch.long, device=device)
+                    leg_ids[b_idx, :ids_i.numel()] = ids_i
                     lab_means.append(
                         LegendPatchEncoder.extract_lab_mean(p)   # (N_i, 3)
                     )
@@ -808,6 +902,7 @@ class CurveSOTAQueryNet(nn.Module):
                 legend_valid = leg_v
                 legend_feats_out = leg_q                        # (B, N_max, D) for loss C
                 legend_modality_out = leg_m
+                legend_ids_out = leg_ids
 
                 # Precompute joint colour/shape legend guidance at 3 memory resolutions.
                 memory_hws = [
@@ -831,6 +926,7 @@ class CurveSOTAQueryNet(nn.Module):
         qout = self.query_decoder(
             memories, fused, out_hw, dn_q=dn_q,
             content_init=content_init,
+            anchor_points=query_anchors,
             legend_init=legend_init,
             legend_valid=legend_valid,
             legend_color_biases=legend_color_biases,
@@ -845,13 +941,20 @@ class CurveSOTAQueryNet(nn.Module):
             "crossing_logits": self.crossing_head(fused, out_hw),
             "boundary_logits": self.boundary_head(fused, out_hw),
             "direction_vectors": self.direction_head(fused, out_hw),
-            "grid_logits": F.interpolate(grid_logits_low, size=out_hw, mode="bilinear", align_corners=False),
         }
+        if grid_logits_low is not None:
+            result["grid_logits"] = F.interpolate(
+                grid_logits_low, size=out_hw, mode="bilinear", align_corners=False
+            )
         # Optional outputs: only included when the corresponding head is enabled
         if "pred_efd" in qout:
             result["pred_efd"] = qout["pred_efd"]
         if "pred_style_logits" in qout:
             result["pred_style_logits"] = qout["pred_style_logits"]
+        if "pred_polylines" in qout:
+            result["pred_polylines"] = qout["pred_polylines"]
+        if "pred_ref_points" in qout:
+            result["pred_ref_points"] = qout["pred_ref_points"]
         if self.layering_head is not None:
             result["layering_logits"] = self.layering_head(fused, out_hw)
         # Expose snake offsets for offset alignment loss (DDP-safe: from return value)
@@ -864,6 +967,7 @@ class CurveSOTAQueryNet(nn.Module):
         if legend_feats_out is not None:
             result["legend_feats"] = legend_feats_out   # (B, N_max, D)
             result["legend_valid"] = legend_valid         # (B, N_max) bool
+            result["legend_ids"] = legend_ids_out         # (B, N_max) long, -1 for padding
             result["legend_modality_weights"] = legend_modality_out  # (B, N_max, 3)
         return result
 
@@ -937,10 +1041,61 @@ class OneToManyMatcher(nn.Module):
 
 @dataclass
 class MatcherWeights:
-    cls: float = 2.0
-    mask: float = 5.0
-    dice: float = 5.0
+    # Centerline/coordinate-first matching.  The mask terms remain useful for
+    # coarse localization, but the ordered JSON polyline is the strongest signal.
+    cls: float = 1.0
+    mask: float = 0.25
+    dice: float = 0.25
+    polyline: float = 20.0
+    anchor: float = 4.0
     style: float = 1.0
+
+
+def _target_curve_centers(target: Dict[str, Tensor], device: torch.device) -> Tensor:
+    """Return normalized (x, y) centers for each target curve."""
+    if "polylines" in target and target["polylines"].numel() > 0:
+        return target["polylines"].to(device).float().clamp(0.0, 1.0).mean(dim=1)
+
+    masks = target["masks"].to(device).float()
+    centers: List[Tensor] = []
+    for m in masks:
+        ys, xs = torch.where(m > 0.5)
+        if xs.numel() == 0:
+            centers.append(m.new_tensor([0.5, 0.5]))
+        else:
+            h, w = m.shape[-2:]
+            centers.append(torch.stack([
+                xs.float().mean() / max(float(w - 1), 1.0),
+                ys.float().mean() / max(float(h - 1), 1.0),
+            ]))
+    return torch.stack(centers, dim=0) if centers else masks.new_zeros((0, 2))
+
+
+def _pairwise_polyline_cost(pred: Tensor, target: Tensor) -> Tensor:
+    """Pairwise ordered-polyline cost with direction-invariant matching.
+
+    pred:   (Q, K, 2), normalized to [0, 1]
+    target: (N, K, 2), normalized to [0, 1]
+    returns (Q, N) ordered L1 cost, allowing reversed GT order.
+    """
+    if pred.numel() == 0 or target.numel() == 0:
+        return pred.new_zeros(pred.shape[0], target.shape[0])
+    pred = pred.float().clamp(0.0, 1.0)
+    target = target.float().clamp(0.0, 1.0)
+    if target.shape[-2] != pred.shape[-2]:
+        # Resample target with linear interpolation in the point dimension.
+        target = F.interpolate(
+            target.permute(0, 2, 1),
+            size=pred.shape[-2],
+            mode="linear",
+            align_corners=True,
+        ).permute(0, 2, 1)
+    diff = (pred[:, None, :, :] - target[None, :, :, :]).abs()
+    direct = diff.mean(dim=(-1, -2))
+    target_rev = torch.flip(target, dims=[1])
+    diff_rev = (pred[:, None, :, :] - target_rev[None, :, :, :]).abs()
+    reverse = diff_rev.mean(dim=(-1, -2))
+    return torch.minimum(direct, reverse)
 
 
 class HungarianCurveMatcher(nn.Module):
@@ -974,6 +1129,27 @@ class HungarianCurveMatcher(nn.Module):
             denom = pm_e.sum(-1) + tm_e.sum(-1)
             cost_dice = 1.0 - (2.0 * inter + 1.0) / (denom + 1.0)
             cost = self.weights.cls * cost_cls + self.weights.mask * cost_mask + self.weights.dice * cost_dice
+
+            if (
+                self.weights.polyline > 0
+                and "pred_polylines" in outputs
+                and "polylines" in targets[b]
+                and targets[b]["polylines"].numel() > 0
+            ):
+                cost_poly = _pairwise_polyline_cost(
+                    outputs["pred_polylines"][b],
+                    targets[b]["polylines"].to(pred_logits.device),
+                )
+                if cost_poly.shape == cost.shape:
+                    cost = cost + self.weights.polyline * cost_poly
+
+            if self.weights.anchor > 0 and "pred_ref_points" in outputs:
+                pred_ref = outputs["pred_ref_points"][b].to(pred_logits.device).float().clamp(0.0, 1.0)
+                tgt_centers = _target_curve_centers(targets[b], pred_logits.device)
+                if tgt_centers.numel() > 0:
+                    cost_anchor = (pred_ref[:, None, :] - tgt_centers[None, :, :]).abs().mean(dim=-1)
+                    if cost_anchor.shape == cost.shape:
+                        cost = cost + self.weights.anchor * cost_anchor
 
             if pred_style is not None and "styles" in targets[b]:
                 style_prob = pred_style[b].softmax(-1)
@@ -1041,25 +1217,31 @@ def _mask_to_efd(mask: Tensor, n_harmonics: int = 10) -> Optional[Tensor]:
 class SOTALossWeights:
     """Loss weights for the SOTA objective, organised into 5 groups.
 
-    Group A — Instance Query Losses (9): cls, mask, dice, quality, aux, dn_mask, otm, style, layering
+    Group A — Instance Query Losses (10): cls, mask, dice, bg_mask, quality, aux, dn_mask, otm, style, layering
     Group B — Pixel Topology Losses (5): centerline, crossing, boundary, direction, grid
     Group C — Connectivity & Contrastive (2): cape, pcc
     Group D — Snake Offset (1): snake_offset alignment
     Group E — Legend Contrastive (1): legend_contrastive (active when legend_patches passed)
     """
-    no_object: float = 0.1
+    no_object: float = 4.0
     # --- Group A: Instance Query Losses ---
     cls: float = 2.0
-    mask: float = 5.0
-    dice: float = 5.0
-    quality: float = 0.6
-    aux: float = 0.5
-    dn_mask: float = 0.75       # denoising query supervision
-    otm: float = 0.25           # one-to-many auxiliary matching
+    mask: float = 0.5
+    dice: float = 0.25
+    mask_area: float = 0.5     # area prior to prevent over-filled matched query masks
+    bg_mask: float = 1.2       # force unmatched/background queries to predict empty masks
+    quality: float = 0.8
+    polyline: float = 15.0      # direct ordered coordinate trace supervision
+    anchor: float = 2.0         # align query spatial anchors to GT curve centers
+    query_diversity: float = 0.03  # discourage duplicated high-score query polylines
+    aux: float = 0.01
+    dn_mask: float = 0.02       # denoising query supervision
+    otm: float = 0.0            # one-to-many auxiliary matching
     style: float = 0.5          # optional per-instance style classification
     layering: float = 0.3       # optional layering head supervision
     # --- Group B: Pixel Topology Losses ---
     centerline: float = 1.0
+    centerline_area: float = 0.0  # area prior for dense centerline head to prevent broad activation
     crossing: float = 0.75
     boundary: float = 0.2
     direction: float = 0.25
@@ -1086,7 +1268,10 @@ class SOTALossWeights:
             otm=0.5,
             style=0.5,
             layering=0.3,
+            bg_mask=0.5,
             centerline=0.8,
+            centerline_area=0.5,
+            query_diversity=0.05,
             crossing=0.6,
             boundary=0.6,
             direction=0.3,
@@ -1115,8 +1300,8 @@ class CurveSOTACriterion(nn.Module):
         self.one_to_many_matcher = OneToManyMatcher(top_k=2)
         self.use_uncertainty_weighting = use_uncertainty_weighting
         self._loss_keys = (
-            "cls", "mask", "dice", "quality", "aux", "dn_mask", "otm", "style", "layering",
-            "centerline", "crossing", "boundary", "direction", "grid",
+            "cls", "mask", "dice", "mask_area", "bg_mask", "quality", "polyline", "anchor", "query_diversity", "aux", "dn_mask", "otm", "style", "layering",
+            "centerline", "centerline_area", "crossing", "boundary", "direction", "grid",
             "cape", "pcc", "snake_offset", "legend_contrastive",
             "topograph", "efd",
         )
@@ -1127,6 +1312,47 @@ class CurveSOTACriterion(nn.Module):
 
     @staticmethod
     def _dict_to_instance_targets(targets: Dict[str, Tensor], batch_size: int, device: torch.device) -> List[Dict[str, Tensor]]:
+        if "instance_masks" in targets:
+            masks_b = targets["instance_masks"].to(device).float()
+            valid_b = targets.get("instance_valid")
+            if valid_b is None:
+                valid_b = masks_b.flatten(2).sum(dim=-1) > 0
+            else:
+                valid_b = valid_b.to(device) > 0.5
+            out: List[Dict[str, Tensor]] = []
+            for b in range(batch_size):
+                keep = valid_b[b]
+                masks = masks_b[b, keep]
+                item = {
+                    "masks": masks,
+                    "labels": torch.ones(masks.shape[0], dtype=torch.long, device=device),
+                }
+                if "curve_ids" in targets:
+                    item["curve_ids"] = targets["curve_ids"].to(device).long()[b, keep]
+                if "gt_polylines" in targets:
+                    poly_b = targets["gt_polylines"].to(device).float()[b, keep].clone()
+                    h_poly, w_poly = masks_b.shape[-2:]
+                    if poly_b.numel() > 0:
+                        poly_b[..., 0] = poly_b[..., 0] / max(float(w_poly - 1), 1.0)
+                        poly_b[..., 1] = poly_b[..., 1] / max(float(h_poly - 1), 1.0)
+                    item["polylines"] = poly_b.clamp(0.0, 1.0)
+                if "instance_styles" in targets and "instance_ids" in targets:
+                    ids = targets["instance_ids"].to(device).long()
+                    style_map = targets["instance_styles"].to(device).long()
+                    curve_ids = targets.get("curve_ids")
+                    styles = []
+                    for local_idx in torch.where(keep)[0]:
+                        if curve_ids is not None and int(curve_ids[b, local_idx]) > 0:
+                            uid = int(curve_ids[b, local_idx])
+                            pix = style_map[b][ids[b] == uid]
+                        else:
+                            pix = style_map[b][masks_b[b, local_idx] > 0.5]
+                        styles.append(torch.mode(pix).values if pix.numel() else torch.tensor(0, device=device))
+                    if styles:
+                        item["styles"] = torch.stack(styles).long()
+                out.append(item)
+            return out
+
         if "instance_ids" not in targets:
             raise ValueError("targets dict mode requires `instance_ids` of shape (B,H,W)")
         ids = targets["instance_ids"].to(device).long()
@@ -1139,7 +1365,11 @@ class CurveSOTACriterion(nn.Module):
                 out.append({"masks": torch.zeros(0, h, w, device=device), "labels": torch.zeros(0, dtype=torch.long, device=device)})
                 continue
             masks = torch.stack([(ids[b] == uid).float() for uid in uids], dim=0)
-            item = {"masks": masks, "labels": torch.ones(uids.numel(), dtype=torch.long, device=device)}
+            item = {
+                "masks": masks,
+                "labels": torch.ones(uids.numel(), dtype=torch.long, device=device),
+                "curve_ids": uids.long(),
+            }
             if "instance_styles" in targets:
                 style_map = targets["instance_styles"].to(device).long()
                 styles = []
@@ -1191,13 +1421,120 @@ class CurveSOTACriterion(nn.Module):
             return z, z
         return sigmoid_focal_loss(src.unsqueeze(1), tgt.unsqueeze(1)), dice_loss_from_logits(src.unsqueeze(1), tgt.unsqueeze(1))
 
-    def _loss_quality(
+    def _loss_mask_area(
         self,
-        pred_quality: Optional[Tensor],
         pred_masks: Tensor,
         targets: List[Dict[str, Tensor]],
         indices: List[Tuple[Tensor, Tensor]],
     ) -> Tensor:
+        """Match predicted instance area to thin GT curve area to stop over-filling."""
+        src, tgt = self._get_matched_masks(pred_masks, targets, indices)
+        if src is None or tgt is None:
+            return pred_masks.sum() * 0.0
+        pred_area = torch.sigmoid(src).flatten(1).mean(dim=1)
+        gt_area = tgt.float().flatten(1).mean(dim=1)
+        return F.smooth_l1_loss(pred_area, gt_area)
+
+    def _loss_unmatched_bg_masks(
+        self,
+        pred_logits: Tensor,
+        pred_masks: Tensor,
+        indices: List[Tuple[Tensor, Tensor]],
+    ) -> Tensor:
+        """Penalise masks from queries that Hungarian did not match to any GT.
+
+        Classification loss already labels unmatched queries as background, but
+        without this term their mask logits can still stay large and later pass
+        post-processing thresholds. The BCE term pushes those masks to zero;
+        the area term directly discourages broad low-confidence masks.
+        """
+        bsz, q = pred_logits.shape[:2]
+        matched = torch.zeros((bsz, q), dtype=torch.bool, device=pred_logits.device)
+        for b, (src_idx, _) in enumerate(indices):
+            if src_idx.numel() > 0:
+                matched[b, src_idx] = True
+        bg = ~matched
+        if not bg.any():
+            return pred_masks.sum() * 0.0
+        bg_logits = pred_masks[bg]
+        zero = torch.zeros_like(bg_logits)
+        bce = F.binary_cross_entropy_with_logits(bg_logits, zero)
+        area = torch.sigmoid(bg_logits).flatten(1).mean(dim=1).mean()
+        return bce + area
+
+    def _loss_centerline_area(
+        self,
+        centerline_logits: Tensor,
+        centerline_target: Tensor,
+    ) -> Tensor:
+        """Asymmetric sparsity prior for the dense centerline head.
+
+        A mean-area SmoothL1 is too gentle when the head lights up a large part
+        of the image.  Allow a narrow tolerance band around the 1px GT centerline
+        area, then penalize over-active predictions with a log-ratio term plus a
+        background probability term. Positive recall is still handled by the
+        centerline supervision itself.
+        """
+        target = _ensure_channel_first_mask(centerline_target.to(centerline_logits.device).float())
+        prob = torch.sigmoid(centerline_logits)
+        if prob.shape[-2:] != target.shape[-2:]:
+            target = F.interpolate(target, size=prob.shape[-2:], mode="nearest")
+        pred_area = prob.flatten(1).mean(dim=1)
+        gt_area = target.flatten(1).mean(dim=1)
+        allowed_area = (gt_area * 4.0).clamp_min(1e-4).clamp_max(0.12)
+        over_ratio = (pred_area / allowed_area).clamp_min(1e-6)
+        over_loss = F.relu(torch.log(over_ratio)).square().mean()
+
+        bg = (1.0 - target).clamp(0.0, 1.0)
+        bg_prob = (prob * bg).flatten(1).sum(dim=1) / bg.flatten(1).sum(dim=1).clamp_min(1.0)
+        return over_loss + 0.25 * bg_prob.mean()
+
+    def _get_matched_polylines(
+        self,
+        pred_polylines: Optional[Tensor],
+        targets: List[Dict[str, Tensor]],
+        indices: List[Tuple[Tensor, Tensor]],
+    ) -> Tuple[Optional[Tensor], Optional[Tensor]]:
+        if pred_polylines is None:
+            return None, None
+        pred_list: List[Tensor] = []
+        tgt_list: List[Tensor] = []
+        for b, (src_idx, tgt_idx) in enumerate(indices):
+            if src_idx.numel() == 0 or "polylines" not in targets[b]:
+                continue
+            polys = targets[b]["polylines"].to(pred_polylines.device).float()
+            if polys.numel() == 0:
+                continue
+            pred_list.append(pred_polylines[b, src_idx])
+            tgt_list.append(polys[tgt_idx])
+        if not pred_list:
+            return None, None
+        pred = torch.cat(pred_list, dim=0).clamp(0.0, 1.0)
+        tgt = torch.cat(tgt_list, dim=0).clamp(0.0, 1.0)
+        if tgt.shape[-2] != pred.shape[-2]:
+            tgt = F.interpolate(
+                tgt.permute(0, 2, 1),
+                size=pred.shape[-2],
+                mode="linear",
+                align_corners=True,
+            ).permute(0, 2, 1)
+        return pred, tgt
+
+    def _loss_quality(
+        self,
+        pred_quality: Optional[Tensor],
+        pred_masks: Tensor,
+        pred_polylines: Optional[Tensor],
+        targets: List[Dict[str, Tensor]],
+        indices: List[Tuple[Tensor, Tensor]],
+    ) -> Tensor:
+        """Quality supervises the score used by post-processing.
+
+        For curve coordinate recovery, mask IoU alone is a weak target.  We use
+        a hybrid target dominated by ordered-polyline agreement whenever JSON
+        polylines are available, so that high-quality queries are those whose
+        centerline/coordinates are correct, not just whose thick mask overlaps.
+        """
         if pred_quality is None:
             return pred_masks.sum() * 0.0
         src_mask, tgt_mask = self._get_matched_masks(pred_masks, targets, indices)
@@ -1217,8 +1554,209 @@ class CurveSOTACriterion(nn.Module):
         tgt = tgt_mask.float()
         inter = (probs * tgt).flatten(1).sum(dim=1)
         union = (probs + tgt - probs * tgt).flatten(1).sum(dim=1)
-        iou_target = ((inter + 1e-6) / (union + 1e-6)).clamp(0.0, 1.0)
-        return F.binary_cross_entropy_with_logits(q_pred, iou_target)
+        mask_iou = ((inter + 1e-6) / (union + 1e-6)).clamp(0.0, 1.0)
+
+        quality_target = mask_iou
+        pred_p, tgt_p = self._get_matched_polylines(pred_polylines, targets, indices)
+        if pred_p is not None and tgt_p is not None and pred_p.shape[0] == mask_iou.shape[0]:
+            tgt_rev = torch.flip(tgt_p, dims=[1])
+            d_direct = torch.norm(pred_p - tgt_p, dim=-1).mean(dim=1)
+            d_reverse = torch.norm(pred_p - tgt_rev, dim=-1).mean(dim=1)
+            poly_dist = torch.minimum(d_direct, d_reverse)
+            poly_score = torch.exp(-poly_dist / 0.05).clamp(0.0, 1.0)
+            quality_target = (0.30 * mask_iou + 0.70 * poly_score).clamp(0.0, 1.0)
+        return F.binary_cross_entropy_with_logits(q_pred, quality_target.detach())
+
+    @staticmethod
+    def _resample_points_np(points: np.ndarray, num_points: int) -> np.ndarray:
+        """Resample an ordered polyline to exactly ``num_points`` points."""
+        if num_points <= 0:
+            return np.zeros((0, 2), dtype=np.float32)
+        points = np.asarray(points, dtype=np.float32)
+        if len(points) == 0:
+            return np.zeros((num_points, 2), dtype=np.float32)
+        if len(points) == 1:
+            return np.repeat(points[:1], num_points, axis=0).astype(np.float32)
+        seg = np.linalg.norm(points[1:] - points[:-1], axis=1)
+        arc = np.concatenate([[0.0], np.cumsum(seg)])
+        total = float(arc[-1])
+        if total <= 1e-6:
+            return np.repeat(points[:1], num_points, axis=0).astype(np.float32)
+        sample = np.linspace(0.0, total, num_points)
+        x = np.interp(sample, arc, points[:, 0])
+        y = np.interp(sample, arc, points[:, 1])
+        return np.stack([x, y], axis=1).astype(np.float32)
+
+    @staticmethod
+    def _mask_to_normalized_polyline(mask: Tensor, num_points: int) -> np.ndarray:
+        """Trace a GT instance mask into normalized image coordinates."""
+        h, w = mask.shape[-2:]
+        try:
+            from curve_coordinates import mask_to_polyline
+
+            pts = mask_to_polyline(mask.detach().float().cpu(), simplify_epsilon=0.0, max_points=None)
+        except Exception:
+            m = (mask.detach().float().cpu() > 0.5)
+            ys, xs = torch.where(m)
+            if xs.numel() == 0:
+                pts = np.zeros((0, 2), dtype=np.float32)
+            else:
+                order = torch.argsort(xs.float() + 1e-3 * ys.float())
+                pts = torch.stack([xs[order].float(), ys[order].float()], dim=1).numpy()
+
+        pts = CurveSOTACriterion._resample_points_np(np.asarray(pts, dtype=np.float32), num_points)
+        if pts.size:
+            pts[:, 0] = pts[:, 0] / max(float(w - 1), 1.0)
+            pts[:, 1] = pts[:, 1] / max(float(h - 1), 1.0)
+        return np.clip(pts, 0.0, 1.0).astype(np.float32)
+
+    def _loss_polylines(
+        self,
+        pred_polylines: Optional[Tensor],
+        targets: List[Dict[str, Tensor]],
+        indices: List[Tuple[Tensor, Tensor]],
+    ) -> Tensor:
+        """Direct JSON-coordinate loss for query-predicted ordered curve traces.
+
+        Priority is given to ``targets[b]["polylines"]`` generated from the
+        original JSON annotations and transformed with the same resize/flip as
+        the image.  Mask skeleton tracing remains only as a fallback.
+        """
+        if pred_polylines is None:
+            ref = targets[0]["masks"] if targets and "masks" in targets[0] else torch.tensor(0.0)
+            return ref.sum() * 0.0
+
+        pred_list: List[Tensor] = []
+        tgt_list: List[Tensor] = []
+        num_points = int(pred_polylines.shape[-2])
+        for b, (src_idx, tgt_idx) in enumerate(indices):
+            if src_idx.numel() == 0:
+                continue
+            pred_list.append(pred_polylines[b, src_idx])
+            if "polylines" in targets[b] and targets[b]["polylines"].numel() > 0:
+                polys = targets[b]["polylines"].to(pred_polylines.device).float()
+                tgt_list.append(polys[tgt_idx])
+            else:
+                fallback = []
+                for gt_i in tgt_idx.tolist():
+                    gt_np = self._mask_to_normalized_polyline(targets[b]["masks"][gt_i], num_points)
+                    fallback.append(pred_polylines.new_tensor(gt_np))
+                tgt_list.append(torch.stack(fallback, dim=0))
+
+        if not pred_list:
+            return pred_polylines.sum() * 0.0
+
+        pred = torch.cat(pred_list, dim=0).clamp(0.0, 1.0)
+        tgt = torch.cat(tgt_list, dim=0).to(pred.device).clamp(0.0, 1.0)
+        if tgt.shape[-2] != pred.shape[-2]:
+            tgt = F.interpolate(
+                tgt.permute(0, 2, 1),
+                size=pred.shape[-2],
+                mode="linear",
+                align_corners=True,
+            ).permute(0, 2, 1)
+        tgt_rev = torch.flip(tgt, dims=[1])
+
+        direct = (pred - tgt).abs().mean(dim=(1, 2))
+        reverse = (pred - tgt_rev).abs().mean(dim=(1, 2))
+        rev_better = (reverse < direct).view(-1, 1, 1)
+        tgt_best = torch.where(rev_better, tgt_rev, tgt)
+        ordered = torch.minimum(direct, reverse)
+
+        if pred.shape[1] < 3:
+            return ordered.mean()
+
+        pred_tan = F.normalize(pred[:, 1:] - pred[:, :-1], dim=-1, eps=1e-6)
+        tgt_tan = F.normalize(tgt_best[:, 1:] - tgt_best[:, :-1], dim=-1, eps=1e-6)
+        tangent = 1.0 - (pred_tan * tgt_tan).sum(dim=-1).clamp(-1.0, 1.0)
+
+        pred_curv = pred[:, 2:] - 2.0 * pred[:, 1:-1] + pred[:, :-2]
+        tgt_curv = tgt_best[:, 2:] - 2.0 * tgt_best[:, 1:-1] + tgt_best[:, :-2]
+        curvature = F.smooth_l1_loss(pred_curv, tgt_curv, reduction="none", beta=0.02).mean(dim=(1, 2))
+
+        endpoint = (
+            (pred[:, 0] - tgt_best[:, 0]).abs().mean(dim=1)
+            + (pred[:, -1] - tgt_best[:, -1]).abs().mean(dim=1)
+        ) * 0.5
+
+        # Chamfer distance is order-agnostic and stabilizes early training when
+        # the point order is not yet perfect.
+        cdist = torch.cdist(pred.float(), tgt_best.float(), p=2)
+        chamfer = 0.5 * (cdist.min(dim=2).values.mean(dim=1) + cdist.min(dim=1).values.mean(dim=1))
+
+        return (
+            1.25 * ordered.mean()
+            + 0.20 * tangent.mean()
+            + 0.08 * curvature.mean()
+            + 0.25 * endpoint.mean()
+            + 0.20 * chamfer.mean()
+        )
+
+    def _loss_anchor_points(
+        self,
+        pred_ref_points: Optional[Tensor],
+        targets: List[Dict[str, Tensor]],
+        indices: List[Tuple[Tensor, Tensor]],
+    ) -> Tensor:
+        """Align each matched query anchor with the GT curve center.
+
+        The anchor is produced by the query-init spatial attention centroid.
+        Supervising it gives the query decoder a concrete place in the chart
+        before the polyline residual head predicts the full ordered trace.
+        """
+        if pred_ref_points is None:
+            ref = targets[0]["masks"] if targets and "masks" in targets[0] else torch.tensor(0.0)
+            return ref.sum() * 0.0
+        pred_list: List[Tensor] = []
+        tgt_list: List[Tensor] = []
+        for b, (src_idx, tgt_idx) in enumerate(indices):
+            if src_idx.numel() == 0:
+                continue
+            pred_list.append(pred_ref_points[b, src_idx])
+            tgt_centers = _target_curve_centers(targets[b], pred_ref_points.device)
+            tgt_list.append(tgt_centers[tgt_idx])
+        if not pred_list:
+            return pred_ref_points.sum() * 0.0
+        pred = torch.cat(pred_list, dim=0).clamp(0.0, 1.0)
+        tgt = torch.cat(tgt_list, dim=0).to(pred.device).clamp(0.0, 1.0)
+        return (pred - tgt).abs().mean()
+
+    def _loss_query_diversity(
+        self,
+        pred_logits: Tensor,
+        pred_quality: Optional[Tensor],
+        pred_polylines: Optional[Tensor],
+    ) -> Tensor:
+        """Penalize duplicated high-confidence query polylines.
+
+        This is intentionally weak: it discourages many queries from predicting
+        the same curve while still allowing multiple true curves in one chart.
+        """
+        if pred_polylines is None or pred_polylines.shape[1] < 2:
+            return pred_logits.sum() * 0.0
+        cls = pred_logits.softmax(-1)[..., 1]
+        if pred_quality is not None:
+            cls = cls * torch.sigmoid(pred_quality).detach()
+        total = pred_logits.new_tensor(0.0)
+        valid_batches = 0
+        for b in range(pred_polylines.shape[0]):
+            scores = cls[b].detach().clamp(0.0, 1.0)
+            keep = scores > 0.05
+            if int(keep.sum()) < 2:
+                continue
+            pts = pred_polylines[b, keep].float().clamp(0.0, 1.0)
+            sc = scores[keep]
+            cost = _pairwise_polyline_cost(pts, pts)
+            sim = torch.exp(-cost / 0.025)
+            eye = torch.eye(sim.shape[0], dtype=torch.bool, device=sim.device)
+            sim = sim.masked_fill(eye, 0.0)
+            weights = sc[:, None] * sc[None, :]
+            denom = (~eye).float().sum().clamp_min(1.0)
+            total = total + (sim * weights).sum() / denom
+            valid_batches += 1
+        if valid_batches == 0:
+            return pred_logits.sum() * 0.0
+        return total / valid_batches
 
     def _loss_style(
         self,
@@ -1340,6 +1878,7 @@ class CurveSOTACriterion(nn.Module):
             pixel_targets = {}
             for key in (
                 "centerline_mask",
+                "centerline_soft_mask",
                 "crossing_mask",
                 "junction_mask",
                 "boundary_mask",
@@ -1357,29 +1896,65 @@ class CurveSOTACriterion(nn.Module):
 
         losses["cls"] = self._loss_labels(outputs["pred_logits"], indices)
         losses["mask"], losses["dice"] = self._loss_masks(outputs["pred_masks"], inst_targets, indices)
+        losses["mask_area"] = (
+            self._loss_mask_area(outputs["pred_masks"], inst_targets, indices)
+            if self.weights.mask_area > 0
+            else outputs["pred_logits"].sum() * 0.0
+        )
+        losses["bg_mask"] = (
+            self._loss_unmatched_bg_masks(outputs["pred_logits"], outputs["pred_masks"], indices)
+            if self.weights.bg_mask > 0
+            else outputs["pred_logits"].sum() * 0.0
+        )
         losses["quality"] = self._loss_quality(
             outputs.get("pred_quality"),
             outputs["pred_masks"],
+            outputs.get("pred_polylines"),
             inst_targets,
             indices,
         ) if self.weights.quality > 0 else outputs["pred_logits"].sum() * 0.0
+        losses["polyline"] = (
+            self._loss_polylines(outputs.get("pred_polylines"), inst_targets, indices)
+            if self.weights.polyline > 0 and "pred_polylines" in outputs
+            else outputs["pred_logits"].sum() * 0.0
+        )
+        losses["anchor"] = (
+            self._loss_anchor_points(outputs.get("pred_ref_points"), inst_targets, indices)
+            if self.weights.anchor > 0 and "pred_ref_points" in outputs
+            else outputs["pred_logits"].sum() * 0.0
+        )
+        losses["query_diversity"] = (
+            self._loss_query_diversity(
+                outputs["pred_logits"],
+                outputs.get("pred_quality"),
+                outputs.get("pred_polylines"),
+            )
+            if self.weights.query_diversity > 0 and "pred_polylines" in outputs
+            else outputs["pred_logits"].sum() * 0.0
+        )
 
         # Deep supervision from intermediate decoder layers (cls+mask+dice averaged)
         aux_cls = outputs["pred_logits"].sum() * 0.0
         aux_mask = outputs["pred_logits"].sum() * 0.0
         aux_dice = outputs["pred_logits"].sum() * 0.0
+        aux_bg = outputs["pred_logits"].sum() * 0.0
         n_aux = 0
         for aux in outputs.get("aux_outputs", []):
             aux_cls = aux_cls + self._loss_labels(aux["pred_logits"], indices)
             m, d = self._loss_masks(aux["pred_masks"], inst_targets, indices)
             aux_mask = aux_mask + m
             aux_dice = aux_dice + d
+            if self.weights.bg_mask > 0:
+                aux_bg = aux_bg + self._loss_unmatched_bg_masks(aux["pred_logits"], aux["pred_masks"], indices)
             n_aux += 1
         if n_aux > 0:
             aux_cls = aux_cls / n_aux
             aux_mask = aux_mask / n_aux
             aux_dice = aux_dice / n_aux
+            aux_bg = aux_bg / n_aux
         losses["aux"] = aux_cls + aux_mask + aux_dice
+        if self.weights.bg_mask > 0 and n_aux > 0:
+            losses["bg_mask"] = losses["bg_mask"] + 0.25 * aux_bg
 
         # One-to-many auxiliary matching (denser supervision per GT)
         need_otm = self.weights.otm > 0 or self.weights.pcc > 0
@@ -1428,10 +2003,19 @@ class CurveSOTACriterion(nn.Module):
         # ═══ Group B: Pixel Topology Losses ═══
 
         if self.weights.centerline > 0 and "centerline_mask" in pixel_targets:
-            center_t = _ensure_channel_first_mask(pixel_targets["centerline_mask"]).to(device)
+            center_src = pixel_targets.get("centerline_soft_mask", pixel_targets["centerline_mask"])
+            center_t = _ensure_channel_first_mask(center_src).to(device).float()
             losses["centerline"] = dice_loss_from_logits(outputs["centerline_logits"], center_t) + sigmoid_focal_loss(outputs["centerline_logits"], center_t)
         else:
             losses["centerline"] = outputs["centerline_logits"].sum() * 0.0
+
+        if self.weights.centerline_area > 0 and "centerline_mask" in pixel_targets:
+            losses["centerline_area"] = self._loss_centerline_area(
+                outputs["centerline_logits"],
+                pixel_targets["centerline_mask"],
+            )
+        else:
+            losses["centerline_area"] = outputs["centerline_logits"].sum() * 0.0
 
         crossing_key = "crossing_mask" if "crossing_mask" in pixel_targets else "junction_mask"
         if self.weights.crossing > 0 and crossing_key in pixel_targets:
@@ -1464,13 +2048,11 @@ class CurveSOTACriterion(nn.Module):
         else:
             losses["direction"] = outputs["direction_vectors"].sum() * 0.0
 
-        # Grid auxiliary loss: use real grid_mask if available, else fall back to
-        # background from instance_ids (unified with base model behavior, item 3).
+        # Grid supervision is only used when the grid branch is active and the
+        # dataset provides an explicit grid_mask target.
         if self.weights.grid > 0 and "grid_logits" in outputs:
-            if "grid_mask" in pixel_targets and pixel_targets["grid_mask"].sum() > 0:
+            if "grid_mask" in pixel_targets:
                 grid_target = _ensure_channel_first_mask(pixel_targets["grid_mask"]).to(device)
-            elif instance_ids_map is not None:
-                grid_target = (instance_ids_map == 0).float().unsqueeze(1)
             else:
                 grid_target = None
             if grid_target is not None:
@@ -1552,15 +2134,29 @@ class CurveSOTACriterion(nn.Module):
             qry_list: List[Tensor] = []
             leg_feats = outputs["legend_feats"]   # (B, N_max, D)
             leg_valid = outputs["legend_valid"]   # (B, N_max) bool
+            leg_ids = outputs.get("legend_ids", None)  # (B, N_max), optional stable ids
             qry_feats = outputs["query_feats"]    # (B, Q, D)
 
             for b, (src_idx, tgt_idx) in enumerate(indices):
                 if src_idx.numel() == 0:
                     continue
                 n_leg_b = int(leg_valid[b].sum().item())
+                curve_ids_b = inst_targets[b].get("curve_ids", None)
                 for sq, tq in zip(src_idx.tolist(), tgt_idx.tolist()):
-                    if tq < n_leg_b and leg_valid[b, tq]:
-                        leg_list.append(leg_feats[b, tq])
+                    leg_idx: Optional[int] = None
+                    curve_id = tq + 1
+                    if curve_ids_b is not None and tq < curve_ids_b.numel():
+                        cid_val = int(curve_ids_b[tq].item())
+                        if cid_val > 0:
+                            curve_id = cid_val
+                    if leg_ids is not None:
+                        matched = ((leg_ids[b] == curve_id) & leg_valid[b]).nonzero(as_tuple=False).flatten()
+                        if matched.numel() > 0:
+                            leg_idx = int(matched[0].item())
+                    if leg_idx is None and tq < n_leg_b and leg_valid[b, tq]:
+                        leg_idx = tq
+                    if leg_idx is not None:
+                        leg_list.append(leg_feats[b, leg_idx])
                         qry_list.append(qry_feats[b, sq])
 
             if len(leg_list) >= 2:
@@ -1578,13 +2174,19 @@ class CurveSOTACriterion(nn.Module):
             "cls": self.weights.cls,
             "mask": self.weights.mask,
             "dice": self.weights.dice,
+            "mask_area": self.weights.mask_area,
+            "bg_mask": self.weights.bg_mask,
             "quality": self.weights.quality,
+            "polyline": self.weights.polyline,
+            "anchor": self.weights.anchor,
+            "query_diversity": self.weights.query_diversity,
             "aux": self.weights.aux,
             "dn_mask": self.weights.dn_mask,
             "otm": self.weights.otm,
             "style": self.weights.style,
             "layering": self.weights.layering,
             "centerline": self.weights.centerline,
+            "centerline_area": self.weights.centerline_area,
             "crossing": self.weights.crossing,
             "boundary": self.weights.boundary,
             "direction": self.weights.direction,
@@ -1683,25 +2285,35 @@ class CurveSOTACriterion(nn.Module):
 
 @dataclass
 class InferenceConfig:
-    score_thresh: float = 0.35
-    mask_thresh: float = 0.5
-    top_k: int = 24
-    nms_iou: float = 0.7
-    min_pixels: int = 24
-    min_area_ratio: float = 8e-5
-    recover_low_thresh: float = 0.35
-    recover_score_thresh: float = 0.55
-    centerline_support_thresh: float = 0.35
+    # Polyline-first defaults: the ordered coordinate trace is the primary
+    # output, so validation keeps enough candidates to measure recovery instead
+    # of discarding them through a conservative mask gate.
+    score_thresh: float = 0.24
+    mask_thresh: float = 0.65
+    top_k: int = 12
+    nms_iou: float = 0.6
+    min_pixels: int = 64
+    min_area_ratio: float = 2e-4
+    recover_low_thresh: float = 0.45
+    recover_score_thresh: float = 0.80
+    centerline_support_thresh: float = 0.60
     boundary_suppress_thresh: float = 0.55
-    boundary_conf_thresh: float = 0.45
+    boundary_conf_thresh: float = 0.90
     boundary_iou_override: float = 0.9
-    component_min_pixels: int = 12
+    component_min_pixels: int = 24
     max_components: int = 2
-    binary_close_iters: int = 1
-    quality_power: float = 1.0
+    binary_close_iters: int = 0
+    quality_power: float = 0.60
+    use_polyline_masks: bool = True
+    polyline_mask_thickness: int = 2
+    polyline_nms_thresh: float = 0.02
     crossing_iou_override: float = 0.92  # allow overlap up to this IoU when crossing detected
-    crossing_conf_thresh: float = 0.4
+    crossing_conf_thresh: float = 0.90
     crossing_min_overlap: int = 5
+    enable_centerline_recovery: bool = False
+    enable_crossing_recovery: bool = False
+    enable_crossing_nms_override: bool = False
+    enable_boundary_nms_override: bool = False
 
 
 def _binary_iou(a: Tensor, b: Tensor, eps: float = 1e-6) -> float:
@@ -1761,7 +2373,7 @@ def _refine_curve_mask(
     boundary_2d = boundary_map.squeeze(0) if boundary_map is not None else None
     crossing_2d = crossing_map.squeeze(0) if crossing_map is not None else None
 
-    if score >= cfg.recover_score_thresh and centerline_2d is not None:
+    if cfg.enable_centerline_recovery and score >= cfg.recover_score_thresh and centerline_2d is not None:
         support = (mask_probs > cfg.recover_low_thresh) & (centerline_2d > cfg.centerline_support_thresh)
         if boundary_2d is not None:
             support = support & (boundary_2d < cfg.boundary_suppress_thresh)
@@ -1772,7 +2384,7 @@ def _refine_curve_mask(
                 closed = closed & ((boundary_2d < cfg.boundary_suppress_thresh) | refined)
             refined = refined | (closed & ((centerline_2d > cfg.centerline_support_thresh) | refined))
 
-    if score >= cfg.recover_score_thresh and crossing_2d is not None:
+    if cfg.enable_crossing_recovery and score >= cfg.recover_score_thresh and crossing_2d is not None:
         refined = refined | (
             (mask_probs > cfg.recover_low_thresh)
             & (crossing_2d > cfg.crossing_conf_thresh)
@@ -1806,6 +2418,8 @@ def _should_suppress(
     crossing_min_overlap: int,
     boundary_iou_override: float,
     boundary_conf_thresh: float,
+    enable_crossing_override: bool = False,
+    enable_boundary_override: bool = False,
 ) -> bool:
     """
     Returns True when new_mask should be suppressed.
@@ -1822,14 +2436,64 @@ def _should_suppress(
         # Above base threshold: check for crossing evidence in overlap
         overlap = new_mask & km
         if int(overlap.sum()) >= int(crossing_min_overlap):
-            cross_conf = _region_confidence(crossing_map, overlap)
-            if cross_conf > crossing_conf_thresh and iou < crossing_iou_override:
-                continue
-            boundary_conf = _region_confidence(boundary_map, overlap)
-            if boundary_conf > boundary_conf_thresh and iou < boundary_iou_override:
-                continue
+            if enable_crossing_override:
+                cross_conf = _region_confidence(crossing_map, overlap)
+                if cross_conf > crossing_conf_thresh and iou < crossing_iou_override:
+                    continue
+            if enable_boundary_override:
+                boundary_conf = _region_confidence(boundary_map, overlap)
+                if boundary_conf > boundary_conf_thresh and iou < boundary_iou_override:
+                    continue
         return True  # suppress
     return False  # keep
+
+
+def _normalized_polyline_to_mask(
+    polyline: Tensor,
+    height: int,
+    width: int,
+    thickness: int = 2,
+) -> Tensor:
+    """Rasterize a normalized predicted polyline for NMS/counting only."""
+    if polyline.numel() == 0 or height <= 0 or width <= 0:
+        return torch.zeros(height, width, dtype=torch.bool, device=polyline.device)
+    pts = polyline.detach().float().clamp(0.0, 1.0).cpu().numpy()
+    if pts.ndim != 2 or pts.shape[0] == 0:
+        return torch.zeros(height, width, dtype=torch.bool, device=polyline.device)
+    xs = np.rint(pts[:, 0] * max(width - 1, 1)).astype(np.int32)
+    ys = np.rint(pts[:, 1] * max(height - 1, 1)).astype(np.int32)
+    canvas = np.zeros((height, width), dtype=np.bool_)
+    radius = max(int(thickness) // 2, 0)
+    for i in range(max(len(xs) - 1, 1)):
+        x0, y0 = int(xs[i]), int(ys[i])
+        x1, y1 = (int(xs[i + 1]), int(ys[i + 1])) if i + 1 < len(xs) else (x0, y0)
+        steps = max(abs(x1 - x0), abs(y1 - y0), 1) + 1
+        x_line = np.rint(np.linspace(x0, x1, steps)).astype(np.int32)
+        y_line = np.rint(np.linspace(y0, y1, steps)).astype(np.int32)
+        for dx in range(-radius, radius + 1):
+            for dy in range(-radius, radius + 1):
+                xx = np.clip(x_line + dx, 0, width - 1)
+                yy = np.clip(y_line + dy, 0, height - 1)
+                canvas[yy, xx] = True
+    return torch.from_numpy(canvas).to(device=polyline.device, dtype=torch.bool)
+
+
+def _should_suppress_polyline(
+    new_polyline: Optional[Tensor],
+    kept_polylines: List[Tensor],
+    thresh: float,
+) -> bool:
+    """Suppress duplicate query traces before mask IoU NMS.
+
+    Thin polyline masks can have low raster IoU even when two queries predict
+    the same curve with a tiny offset.  A normalized ordered-distance NMS is a
+    better duplicate filter for the project target: curve coordinates.
+    """
+    if new_polyline is None or not kept_polylines or float(thresh) <= 0:
+        return False
+    kept = torch.stack(kept_polylines, dim=0)
+    cost = _pairwise_polyline_cost(new_polyline.unsqueeze(0), kept).min()
+    return bool(float(cost) < float(thresh))
 
 
 @torch.no_grad()
@@ -1843,6 +2507,7 @@ def postprocess_curve_instances(
     style_ids = outputs.get("pred_style_logits")
     if style_ids is not None:
         style_ids = style_ids.argmax(-1)
+    pred_polylines = outputs.get("pred_polylines")
     results: List[Dict[str, Tensor]] = []
     for b in range(cls_scores.shape[0]):
         # Per-image crossing map for ordering-aware NMS
@@ -1857,11 +2522,19 @@ def postprocess_curve_instances(
             boundary_map = torch.sigmoid(outputs["boundary_logits"][b])
 
         order = torch.argsort(cls_scores[b], descending=True)[: cfg.top_k]
-        kept_masks, kept_scores, kept_styles = [], [], []
+        kept_masks, kept_scores, kept_styles, kept_polylines = [], [], [], []
         for q in order:
             s = cls_scores[b, q]
             if float(s) < cfg.score_thresh:
                 continue
+            poly_mask: Optional[Tensor] = None
+            if cfg.use_polyline_masks and pred_polylines is not None:
+                poly_mask = _normalized_polyline_to_mask(
+                    pred_polylines[b, q],
+                    masks.shape[-2],
+                    masks.shape[-1],
+                    thickness=int(cfg.polyline_mask_thickness),
+                )
             mb = _refine_curve_mask(
                 masks[b, q],
                 float(s),
@@ -1870,7 +2543,12 @@ def postprocess_curve_instances(
                 crossing_map,
                 cfg,
             )
+            if poly_mask is not None and int(poly_mask.sum()) >= _resolve_min_pixels(masks[b, q], cfg):
+                mb = poly_mask
             if int(mb.sum()) < _resolve_min_pixels(masks[b, q], cfg):
+                continue
+            current_polyline = pred_polylines[b, q] if pred_polylines is not None else None
+            if _should_suppress_polyline(current_polyline, kept_polylines, cfg.polyline_nms_thresh):
                 continue
             if _should_suppress(
                 mb,
@@ -1883,23 +2561,38 @@ def postprocess_curve_instances(
                 cfg.crossing_min_overlap,
                 cfg.boundary_iou_override,
                 cfg.boundary_conf_thresh,
+                cfg.enable_crossing_nms_override,
+                cfg.enable_boundary_nms_override,
             ):
                 continue
             kept_masks.append(mb)
             kept_scores.append(s)
             if style_ids is not None:
                 kept_styles.append(style_ids[b, q])
+            if pred_polylines is not None:
+                kept_polylines.append(pred_polylines[b, q])
         if kept_masks:
             out_masks = torch.stack(kept_masks, 0)
             out_scores = torch.stack(kept_scores, 0)
             out_styles = (torch.stack(kept_styles, 0) if kept_styles
                           else torch.zeros(out_masks.shape[0], dtype=torch.long, device=out_masks.device))
+            out_polylines = (
+                torch.stack(kept_polylines, 0)
+                if kept_polylines
+                else torch.zeros(0, 0, 2, dtype=out_masks.dtype, device=out_masks.device)
+            )
         else:
             h, w = masks.shape[-2:]
             out_masks = torch.zeros(0, h, w, dtype=torch.bool, device=masks.device)
             out_scores = torch.zeros(0, device=masks.device)
             out_styles = torch.zeros(0, dtype=torch.long, device=masks.device)
-        results.append({"masks": out_masks, "scores": out_scores, "styles": out_styles})
+            k = int(pred_polylines.shape[-2]) if pred_polylines is not None else 0
+            out_polylines = torch.zeros(0, k, 2, dtype=masks.dtype, device=masks.device)
+        item = {"masks": out_masks, "scores": out_scores, "styles": out_styles}
+        if pred_polylines is not None:
+            item["polylines"] = out_polylines
+            item["polyline_normalized"] = True  # type: ignore[assignment]
+        results.append(item)
     return results
 
 

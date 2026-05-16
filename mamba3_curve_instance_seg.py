@@ -128,7 +128,7 @@ class CurveSegConfig:
 
     # Architectural switches used by both base and SOTA variants
     use_stem_skip: bool = True           # FPN H/2 stem skip connection
-    use_grid_suppression: bool = True    # additive grid bias branch
+    use_grid_suppression: bool = False   # optional additive grid bias branch
     use_grad_checkpoint: bool = False    # gradient checkpointing for memory savings
 
     def __post_init__(self):
@@ -763,7 +763,7 @@ class CurveInstanceMamba3Net(nn.Module):
       - width_logits:        (B, 1, H, W)  — predicted half-width field
       - direction_vectors:   (B, 4, H, W)  — primary + secondary direction
       - crossing_logits:     (B, 1, H, W)
-      - grid_logits:         (B, 1, H, W)
+      - grid_logits:         (B, 1, H, W), only when grid suppression is enabled
       - snake_offsets:       list of (name, offset) pairs for offset loss
     """
 
@@ -775,9 +775,12 @@ class CurveInstanceMamba3Net(nn.Module):
             cfg.encoder_dims, cfg.decoder_dim,
             stem_dim=(cfg.encoder_dims[0] // 2) if cfg.use_stem_skip else None,
         )
-        self.grid_branch = GridSuppressionBranch(
-            (cfg.encoder_dims[0], cfg.encoder_dims[1], cfg.encoder_dims[2]),
-            decoder_dim=cfg.decoder_dim,
+        self.grid_branch = (
+            GridSuppressionBranch(
+                (cfg.encoder_dims[0], cfg.encoder_dims[1], cfg.encoder_dims[2]),
+                decoder_dim=cfg.decoder_dim,
+            )
+            if cfg.use_grid_suppression else None
         )
 
         # Learnable scale for grid additive bias (starts at 0 for stable init, M5)
@@ -798,8 +801,10 @@ class CurveInstanceMamba3Net(nn.Module):
             stem_feat=stem_half if self.cfg.use_stem_skip else None,
         )
 
-        grid_bias, grid_logits_low = self.grid_branch((f1, f2, f3))
-        if self.grid_scale is not None:
+        grid_logits_low: Optional[Tensor] = None
+        if self.grid_branch is not None:
+            grid_bias, grid_logits_low = self.grid_branch((f1, f2, f3))
+        if self.grid_scale is not None and self.grid_branch is not None:
             if grid_bias.shape[-2:] != fused.shape[-2:]:
                 grid_bias = F.interpolate(
                     grid_bias, size=fused.shape[-2:], mode="bilinear", align_corners=False
@@ -813,18 +818,20 @@ class CurveInstanceMamba3Net(nn.Module):
         centerline_logits = self.centerline_head(fused, out_hw)
         width_logits = self.width_head(fused, out_hw)
 
-        return {
+        result = {
             "composed_mask": skeleton_to_mask(centerline_logits, width_logits),
             "instance_embeddings": self.embedding_head(fused, out_hw),
             "centerline_logits": centerline_logits,
             "width_logits": width_logits,
             "direction_vectors": self.direction_head(fused, out_hw),
             "crossing_logits": self.crossing_head(fused, out_hw),
-            "grid_logits": F.interpolate(
-                grid_logits_low, size=out_hw, mode="bilinear", align_corners=False
-            ),
             "snake_offsets": snake_offsets,
         }
+        if grid_logits_low is not None:
+            result["grid_logits"] = F.interpolate(
+                grid_logits_low, size=out_hw, mode="bilinear", align_corners=False
+            )
+        return result
 
 
 def sigmoid_focal_loss(
@@ -1369,15 +1376,15 @@ class CurveInstanceLoss(nn.Module):
         skel_probs = torch.sigmoid(center_logits).detach()
         losses["width"] = width_smoothness_loss(outputs["width_logits"], skel_probs)
 
-        # Grid auxiliary loss: use real grid_mask annotation if available (non-zero),
-        # otherwise fall back to inverted curve_mask as proxy (grid = 1 - curve).
-        if "grid_mask" in targets and _ensure_channel_first_mask(targets["grid_mask"]).sum() > 0:
+        # Grid supervision is only used when the grid branch is active and the
+        # dataset provides an explicit grid_mask target.
+        if self.weights.grid > 0 and "grid_logits" in outputs and "grid_mask" in targets:
             grid_target = _ensure_channel_first_mask(targets["grid_mask"]).to(device)
+            losses["grid"] = sigmoid_focal_loss(
+                outputs["grid_logits"], grid_target, alpha=0.25, gamma=self.focal_gamma
+            )
         else:
-            grid_target = 1.0 - curve_target  # proxy: background is non-curve
-        losses["grid"] = sigmoid_focal_loss(
-            outputs["grid_logits"], grid_target, alpha=0.25, gamma=self.focal_gamma
-        )
+            losses["grid"] = outputs["composed_mask"].sum() * 0.0
 
         # Snake offset alignment loss (Improvement 2)
         if "snake_offsets" in outputs and self.weights.snake_offset > 0:

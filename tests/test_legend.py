@@ -3,9 +3,10 @@ Unit tests for legend-guided curve segmentation modules (legend_encoder.py)
 and their integration into CurveSOTAQueryNet / CurveSOTACriterion.
 
 Tests cover:
-  A  — LegendPatchEncoder: output shape, colour / style feature extraction,
+  A  — LegendPatchEncoder: output shape, colour / shape feature extraction,
         Lab colour conversion sanity checks.
   LCAB — compute_legend_color_biases: shape, sign, and None-safety.
+  LSAB — compute_legend_shape_biases / guidance blend.
   E  — LegendQueryGate: gate=0 for invalid legends, blend correctness.
   C  — legend_contrastive_loss: InfoNCE value range, identity case,
         edge case M<2.
@@ -27,6 +28,8 @@ from legend_encoder import (
     LegendPatchEncoder,
     LegendQueryGate,
     compute_legend_color_biases,
+    compute_legend_guidance_biases,
+    compute_legend_shape_biases,
     legend_contrastive_loss,
 )
 from mamba3_curve_instance_seg import CurveSegConfig
@@ -82,6 +85,16 @@ def _dummy_targets(B: int = 2, H: int = 64, W: int = 64, with_instances: bool = 
 def _legend_patches(B: int = 2, n_per: int = 3):
     """Return list of B tensors (n_per, 3, 20, 60)."""
     return [torch.rand(n_per, 3, 20, 60) for _ in range(B)]
+
+
+def _horizontal_line_patch(width: int = 60, height: int = 20, dashed: bool = False, color=(1.0, 1.0, 1.0)):
+    patch = torch.zeros(1, 3, height, width)
+    if dashed:
+        patch[:, :, height // 2 - 1:height // 2 + 1, ::6] = torch.tensor(color).view(1, 3, 1, 1)
+        patch[:, :, height // 2 - 1:height // 2 + 1, 1::6] = torch.tensor(color).view(1, 3, 1, 1)
+    else:
+        patch[:, :, height // 2 - 1:height // 2 + 1, :] = torch.tensor(color).view(1, 3, 1, 1)
+    return patch
 
 
 # ---------------------------------------------------------------------------
@@ -151,7 +164,7 @@ class TestLegendPatchEncoder:
 
     def test_style_feats_shape(self):
         sf = LegendPatchEncoder._style_feats(self.patches)
-        assert sf.shape == (4, 16)
+        assert sf.shape == (4, 22)
 
     def test_style_solid_vs_dashed(self):
         """Solid and dashed patches should yield different style features."""
@@ -163,6 +176,28 @@ class TestLegendPatchEncoder:
         sf_solid = LegendPatchEncoder._style_feats(solid)
         sf_dashed = LegendPatchEncoder._style_feats(dashed)
         assert not torch.allclose(sf_solid, sf_dashed, atol=1e-3)
+
+    def test_modality_weights_sum_to_one(self):
+        info = self.enc.encode_modalities(self.patches)
+        weights = info["modality_weights"]
+        assert weights.shape == (4, 3)
+        assert torch.allclose(weights.sum(dim=-1), torch.ones(4), atol=1e-5)
+
+    def test_color_dominant_legends_prefer_color(self):
+        red = torch.zeros(1, 3, 20, 60)
+        red[:, 0] = 1.0
+        blue = torch.zeros(1, 3, 20, 60)
+        blue[:, 2] = 1.0
+        info = self.enc.encode_modalities(torch.cat([red, blue], dim=0))
+        weights = info["modality_weights"]
+        assert torch.all(weights[:, 0] > weights[:, 1])
+
+    def test_shape_dominant_legends_prefer_shape(self):
+        solid = _horizontal_line_patch(color=(0.7, 0.7, 0.7))
+        dashed = _horizontal_line_patch(dashed=True, color=(0.7, 0.7, 0.7))
+        info = self.enc.encode_modalities(torch.cat([solid, dashed], dim=0))
+        weights = info["modality_weights"]
+        assert torch.all(weights[:, 1] > weights[:, 0])
 
     def test_output_finite(self):
         assert torch.isfinite(self.enc(self.patches)).all()
@@ -282,6 +317,59 @@ class TestLegendColorBiases:
         assert biases[0][0, 0].abs().max().item() < 0.1
 
 
+class TestLegendShapeBiases:
+    def test_output_shape(self):
+        img = torch.zeros(1, 3, 32, 32)
+        img[:, :, 15:17, :] = 1.0
+        legend = _horizontal_line_patch()
+        biases = compute_legend_shape_biases(
+            [legend],
+            img,
+            [(8, 8), (16, 16)],
+            num_queries=4,
+        )
+        assert len(biases) == 2
+        assert biases[0].shape == (1, 4, 64)
+        assert biases[1].shape == (1, 4, 256)
+
+    def test_matching_line_region_has_higher_response(self):
+        img = torch.zeros(1, 3, 32, 32)
+        img[:, :, 15:17, :] = 1.0
+        legend = _horizontal_line_patch()
+        biases = compute_legend_shape_biases(
+            [legend],
+            img,
+            [(16, 16)],
+            num_queries=1,
+            temperature=0.35,
+        )[0][0, 0].view(16, 16)
+        assert biases[7:9].mean().item() > biases[:2].mean().item()
+
+
+class TestLegendGuidanceBiases:
+    def test_guidance_blend_respects_modality_weights(self):
+        img = torch.zeros(1, 3, 32, 32)
+        img[:, :, 15:17, :] = 1.0
+        legend = _horizontal_line_patch()
+        lab_mean = LegendPatchEncoder.extract_lab_mean(legend)
+        weights = [torch.tensor([[0.0, 1.0, 0.0]])]
+        guide = compute_legend_guidance_biases(
+            legend_lab_means=[lab_mean],
+            legend_patches=[legend],
+            legend_modality_weights=weights,
+            images_rgb=img,
+            memory_hws=[(16, 16)],
+            num_queries=1,
+        )[0]
+        shape = compute_legend_shape_biases(
+            [legend],
+            img,
+            [(16, 16)],
+            num_queries=1,
+        )[0]
+        assert torch.allclose(guide, shape, atol=1e-5)
+
+
 # ---------------------------------------------------------------------------
 # Tests: legend_contrastive_loss
 # ---------------------------------------------------------------------------
@@ -354,8 +442,10 @@ class TestSOTALegendIntegration:
             out = self.model(self.imgs, legend_patches=patches)
         assert "legend_feats" in out
         assert "legend_valid" in out
+        assert "legend_modality_weights" in out
         assert out["legend_feats"].shape == (2, 3, 64)   # (B, max_N, d_model)
         assert out["legend_valid"].shape == (2, 3)
+        assert out["legend_modality_weights"].shape == (2, 3, 3)
 
     def test_legend_valid_mask_correct(self):
         """legend_valid[b, i] = True iff patch i was provided for image b."""
@@ -436,6 +526,7 @@ class TestCriterionLegendContrastive:
                 valid = torch.ones(B, n_leg, dtype=torch.bool)
                 out["legend_feats"] = leg
                 out["legend_valid"] = valid
+                out["legend_ids"] = torch.arange(1, n_leg + 1).repeat(B, 1)
             return out
 
         self.mock_out_leg = _mock_out(include_legend=True, n_leg=2)
@@ -469,6 +560,52 @@ class TestCriterionLegendContrastive:
         losses = self.criterion(self.mock_out_leg, self._targets(with_instances=True))
         assert torch.isfinite(losses["legend_contrastive"])
         assert losses["legend_contrastive"].item() >= 0.0
+
+    def test_legend_contrastive_uses_group_ids_not_order(self):
+        H, W, D = 16, 16, 64
+        e0 = torch.zeros(D)
+        e1 = torch.zeros(D)
+        e0[0] = 1.0
+        e1[1] = 1.0
+        m0 = torch.zeros(H, W)
+        m1 = torch.zeros(H, W)
+        m0[2:6, 2:6] = 1.0
+        m1[8:12, 8:12] = 1.0
+        pred_masks = torch.full((1, 2, H, W), -8.0)
+        pred_masks[0, 0][m0 > 0.5] = 8.0
+        pred_masks[0, 1][m1 > 0.5] = 8.0
+        outputs = {
+            "pred_logits":      torch.tensor([[[-8.0, 8.0], [-8.0, 8.0]]]),
+            "pred_masks":       pred_masks,
+            "pred_quality":     torch.ones(1, 2),
+            "pred_efd":         torch.zeros(1, 2, 40),
+            "aux_outputs":      [],
+            "query_feats":      torch.stack([e1, e0]).view(1, 2, D),
+            "legend_feats":     torch.stack([e0, e1]).view(1, 2, D),
+            "legend_valid":     torch.ones(1, 2, dtype=torch.bool),
+            "legend_ids":       torch.tensor([[3, 7]]),
+            "centerline_logits": torch.zeros(1, 1, H, W),
+            "crossing_logits":  torch.zeros(1, 1, H, W),
+            "boundary_logits":  torch.zeros(1, 1, H, W),
+            "direction_vectors": torch.zeros(1, 4, H, W),
+            "grid_logits":      torch.zeros(1, 1, H, W),
+            "snake_offsets":    [],
+        }
+        targets = {
+            "curve_mask":        (m0 + m1).clamp(max=1.0).unsqueeze(0),
+            "centerline_mask":   (m0 + m1).clamp(max=1.0).unsqueeze(0),
+            "crossing_mask":     torch.zeros(1, H, W),
+            "instance_masks":    torch.stack([m0, m1]).view(1, 2, H, W),
+            "instance_valid":    torch.ones(1, 2),
+            "curve_ids":         torch.tensor([[7, 3]]),
+            "direction_vectors": torch.zeros(1, 4, H, W),
+            "grid_mask":         torch.zeros(1, H, W),
+            "boundary_mask":     torch.zeros(1, H, W),
+        }
+
+        losses = CurveSOTACriterion(legend_contrastive_tau=0.05)(outputs, targets)
+        assert torch.isfinite(losses["legend_contrastive"])
+        assert losses["legend_contrastive"].item() < 1e-3
 
     def test_legend_contrastive_zero_without_legend_key(self):
         """If 'legend_feats' not in outputs, legend_contrastive = 0."""

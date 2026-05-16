@@ -52,7 +52,7 @@ The segmentation side is the primary project in the current codebase. It include
     <td valign="top" width="33%">
       <strong>Decoder</strong><br>
       <code>40</code> queries, <code>4</code> layers<br><br>
-      FPN fusion, <code>H/2</code> stem skip, and additive grid suppression feed parallel instance and topology prediction heads.
+      FPN fusion and <code>H/2</code> stem skip feed parallel instance and topology prediction heads; additive grid suppression is optional and disabled by default.
     </td>
   </tr>
   <tr>
@@ -157,7 +157,7 @@ Input image
      - Stage 1: H/8,  5 branches
      - Stage 2: H/16, 7 branches
      - Stage 3: H/32, 7 branches
-  -> FPN + H/2 stem skip + additive grid bias
+  -> FPN + H/2 stem skip + optional grid bias
   -> [ Query decoder || Pixel topology heads ]
 
 Train branch:
@@ -174,12 +174,12 @@ The repository keeps two segmentation variants that share the same Mamba-style s
 | Variant | Class | Recommended use | What it predicts |
 | --- | --- | --- | --- |
 | Base | `CurveInstanceMamba3Net` | Baseline experiments, lighter ablations, dense pixel prediction | A composed curve mask, instance embeddings, and dense centerline/width/direction/crossing/grid heads |
-| SOTA | `CurveSOTAQueryNet` | Default training, instance-level evaluation, best overall performance | Query logits, per-instance masks, mask quality, and auxiliary topology heads |
+| SOTA | `CurveSOTAQueryNet` | Default training, instance-level evaluation, best overall performance | Query logits, per-instance masks, ordered `pred_polylines`, mask quality, and auxiliary topology heads |
 
 In short:
 
 - `Base` is a dense prediction baseline centered on `centerline + width -> composed_mask`.
-- `SOTA` is the main query-based instance segmentation model with matching, denoising, centerline-assisted recovery, and crossing/boundary-aware post-processing.
+- `SOTA` is the main query-based instance segmentation model with matching, denoising, direct coordinate traces, centerline-assisted recovery, and crossing/boundary-aware post-processing.
 
 The training script defaults to:
 
@@ -220,9 +220,13 @@ python train.py --model sota --train_dir data/train --resume checkpoints/last.pt
 python train.py --model sota --train_dir data/train --val_dir data/val \
     --no_legend_queries
 
-# Ablation: disable stem skip and additive grid suppression
+# Ablation: disable the direct coordinate/polyline head
 python train.py --model sota --train_dir data/train --val_dir data/val \
-    --no_stem_skip --no_grid_suppression
+    --no_polyline_head
+
+# Optional: enable grid suppression only when the dataset includes grid labels
+python train.py --model sota --train_dir data/train --val_dir data/val \
+    --grid_suppression
 ```
 
 ### Analysis and Utility Scripts
@@ -236,6 +240,14 @@ python profile_model.py --model base --img_size 512 --device cpu
 python visualize_offsets.py --checkpoint checkpoints/best.pth --image test.png
 python visualize_offsets.py --checkpoint checkpoints/best.pth --image test.png --stage 2
 python visualize_offsets.py --checkpoint checkpoints/best.pth --image test.png --preset legacy
+
+# Export per-curve pixel/data coordinates
+python predict.py --image test.png --checkpoint checkpoints/best.pth --output test_curves.json
+python predict.py --image test.png --checkpoint checkpoints/best.pth \
+    --calibration calibration.json --output test_curves.json --overlay test_overlay.png
+python axis_calibration.py --detections yolo_ticks.json --output calibration.json
+python predict.py --image test.png --checkpoint checkpoints/best.pth \
+    --axis_detections yolo_ticks.json --output test_curves.json
 
 # Inspect dataset tensors and save a debug figure
 python dataset.py data/train
@@ -272,6 +284,7 @@ Supported JSON variants:
 
 - LabelMe `shapes` with `shape_type` in `linestrip`, `line`, `polyline`, or `lines`
 - Custom `{"curves": [...]}`
+- Custom `{"legends": [...]}`
 - Custom `{"annotations": [...]}`
 
 Example:
@@ -288,11 +301,32 @@ Example:
 }
 ```
 
+Legend-aware annotations are supported when labels or fields identify
+`curve_id_*` and `legend_id_*`. `legend_id_*` can be a `linestrip` handle or a
+LabelMe `rectangle` around the legend handle. Unknown polyline labels remain backward
+compatible and are treated as curves. Legend polylines are not rasterized into
+curve supervision; they are converted into variable-length `legend_patches`
+for the legend-guided query path.
+
+Recommended LabelMe-style example:
+
+```json
+{
+  "shapes": [
+    {"shape_type": "linestrip", "label": "curve_id_1", "points": [[10, 40], [90, 40]]},
+    {"shape_type": "rectangle", "label": "legend_id_1", "points": [[70, 8], [92, 15]]}
+  ]
+}
+```
+
 The dataset pipeline rasterizes polyline annotations into supervision tensors including:
 
 - `curve_mask`
 - `centerline_mask`
 - `instance_ids`
+- `instance_masks`
+- `instance_valid`
+- `curve_ids`
 - `direction_vectors`
 - `crossing_mask`
 - `boundary_mask`
@@ -301,8 +335,9 @@ The dataset pipeline rasterizes polyline annotations into supervision tensors in
 
 Notes:
 
-- `grid_mask` falls back to background derived from `instance_ids` when explicit grid labels are absent.
-- `legend_patches` are supported by the training and evaluation code, but the stock `dataset.py` pipeline does not emit them automatically.
+- `grid_mask` is only used when you explicitly enable the grid branch with `--grid_suppression`; the default chart pipeline keeps it disabled.
+- `instance_masks` preserve overlapping GT ownership at crossings; `instance_ids` is kept for compatibility and dense auxiliary losses.
+- `legend_patches` are emitted automatically when `legend_id` annotations are present.
 - `layering_target` is created as a placeholder and is only useful if you add real layering annotations.
 - The base model no longer predicts `layering_logits`; layering remains an optional SOTA-only head controlled by `use_layering_head`.
 
@@ -327,6 +362,7 @@ Notes:
 | blocks per stage | `2 / 2 / 3 / 2` |
 | decoder dim | `128` |
 | num queries | `40` |
+| polyline points | `128` |
 | query layers | `4` |
 | query heads | `8` |
 | align top-k | `48` |
@@ -336,6 +372,7 @@ Notes:
 | denoising groups | `1` |
 | denoising noise scale | `0.3` |
 | legend-guided queries | `True` when `legend_patches` are provided |
+| label schema | `curve_legend` |
 | uncertainty weighting | `False` in `chart`, `True` in `legacy` |
 
 ### Inference Defaults
@@ -375,6 +412,7 @@ Primary metrics for the repository's final goal, curve segmentation and extracti
 - `curve_connectivity`, `curve_fragmentation`, `curve_endpoint_error`: topology diagnostics for continuity, over-fragmentation, and endpoint noise
 - `crossing_iou`, `crossing_precision`, `crossing_recall`, `crossing_f1`: dense crossing-region quality
 - `split_rate`, `merge_rate`, `instance_count_error`: instance-level over-splitting and over-merging diagnostics
+- `coord_chamfer_px`, `coord_hausdorff_px`, `coord_endpoint_error_px`, `coord_match_rate`: coordinate quality; SOTA validation uses `pred_polylines` when available and falls back to mask-to-polyline tracing otherwise
 
 Auxiliary dense-head diagnostics:
 
@@ -410,8 +448,97 @@ The heavier `legacy` preset re-enables uncertainty weighting and restores the la
 
 - Legend-guided modules `A / LCAB / LSAB / LGB / C / E` are enabled in the chart preset; they provide modality-aware color/shape guidance when the data pipeline supplies `legend_patches`, and otherwise the gate falls back and `legend_contrastive` evaluates to zero.
 - `use_style_head` and `use_layering_head` are disabled by default and should only be enabled when matching annotations exist.
+- The default `--label_schema curve_legend` forcibly keeps `style_head`, `layering_head`, `efd_head`, and `grid_suppression` out of the main training path. Use `--label_schema full` only for research ablations with matching labels.
 - `crossing_logits`, `centerline_logits`, and `boundary_logits` all participate in inference-time refinement or suppression logic in the current chart preset.
-- `use_stem_skip` and `use_grid_suppression` are now real backbone switches and can be ablated with `--no_stem_skip` and `--no_grid_suppression`.
+- `use_stem_skip` and `use_grid_suppression` are real backbone switches; `stem skip` stays on by default, while `grid suppression` is off by default and can be re-enabled with `--grid_suppression`.
+
+## Axis Calibration
+
+If an external YOLO/OCR model detects tick-value boxes, convert them into the
+calibration format used by `predict.py`:
+
+```bash
+python axis_calibration.py --detections yolo_ticks.json --output calibration.json
+```
+
+Detection JSON can be a list or a dictionary with a `detections` field:
+
+```json
+{
+  "detections": [
+    {"label": "x_tick", "bbox": [100, 470, 130, 490], "value": 400},
+    {"label": "x_tick", "bbox": [500, 470, 530, 490], "value": 4000},
+    {"label": "y_tick", "bbox": [20, 420, 55, 440], "value": 0.0},
+    {"label": "y_tick", "bbox": [20, 80, 55, 100], "value": 1.0}
+  ]
+}
+```
+
+The tool also supports your four-label mark/text schema. Use point shapes for
+tick marks and rectangle shapes for tick-value boxes; the numeric OCR result can
+live in `text`, `description`, `value`, or `ocr`:
+
+```json
+{
+  "shapes": [
+    {"label": "x mark", "shape_type": "point", "points": [[100, 470]]},
+    {"label": "x text", "shape_type": "rectangle", "points": [[82, 475], [118, 492]], "text": "400"},
+    {"label": "y mark", "shape_type": "point", "points": [[72, 420]]},
+    {"label": "y text", "shape_type": "rectangle", "points": [[20, 410], [62, 432]], "text": "0.0"}
+  ]
+}
+```
+
+The synthetic generator at
+`D:\数据标注\合成曲线生成器\chemical_curve_generator_labelme.py` can emit the
+same four labels with numeric values in `description`; use `--legend-prob` to
+match the real legend/no-legend mixture.
+
+Then export calibrated curve coordinates directly:
+
+```bash
+python predict.py --image test.png --checkpoint checkpoints/best.pth \
+    --calibration calibration.json --output test_curves.json
+```
+
+After the curve model is trained, the existing YOLO axis detector can be used
+as an inference-only companion.  This does not change Mamba3 training:
+
+```bash
+python yolo_axis_detector.py \
+    --weights "F:/Spectral Scale Inspection/chart_training/mixed_L_Final_v4_DoubleY(fourth)/weights/best.pt" \
+    --source test.png \
+    --output_dir digitization_check \
+    --save_overlay
+```
+
+Or run the combined post-training digitization path:
+
+```bash
+python predict.py --image test.png --checkpoint checkpoints/best.pth \
+    --axis_yolo_weights "F:/Spectral Scale Inspection/chart_training/mixed_L_Final_v4_DoubleY(fourth)/weights/best.pt" \
+    --axis_output test_axis_yolo.json \
+    --calibration_output test_calibration.json \
+    --output test_curves.json \
+    --overlay test_overlay.png
+```
+
+YOLO alone does not know the numeric tick values.  The recommended OCR backend
+is PaddleOCR / PP-OCRv5 because it is strong on small scene text and angled
+text.  Install the optional OCR packages, then run:
+
+```bash
+python predict.py --image test.png --checkpoint checkpoints/best.pth \
+    --axis_yolo_weights "F:/Spectral Scale Inspection/chart_training/mixed_L_Final_v4_DoubleY(fourth)/weights/best.pt" \
+    --axis_ocr paddleocr \
+    --axis_output test_axis_yolo.json \
+    --calibration_output test_calibration.json \
+    --output test_curves.json
+```
+
+Use `--axis_ocr auto` to try PaddleOCR first and then fall back to Tesseract /
+EasyOCR if installed.  If no OCR is available, manually fill the text boxes'
+`text` / `description` / `value` fields before calling `axis_calibration.py`.
 
 ## Tests
 
