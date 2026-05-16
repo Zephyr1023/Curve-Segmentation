@@ -1,190 +1,44 @@
-<div align="center">
-  <h1>Mamba-3 Chart Curve Instance Segmentation</h1>
-  <p><strong>Query-based chart curve instance segmentation built on a Mamba-3 spatial encoder.</strong></p>
-  <p>Pure PyTorch training and inference for thin-curve extraction, crossings, topology-aware supervision, and static web publishing.</p>
-  <p>
-    <a href="#installation"><img src="https://img.shields.io/badge/PyTorch-2.x-EE4C2C?style=for-the-badge&logo=pytorch&logoColor=white" alt="PyTorch"></a>
-    <a href="#model-variants"><img src="https://img.shields.io/badge/default-CurveSOTAQueryNet-0969da?style=for-the-badge" alt="Default Model"></a>
-    <a href="#default-configuration"><img src="https://img.shields.io/badge/input-RGB%20%2B%20HSV%20%2B%20Scharr-1f6feb?style=for-the-badge" alt="Input Stack"></a>
-    <a href="#default-configuration"><img src="https://img.shields.io/badge/inference-centerline%20recovery%20%2B%20boundary--aware%20NMS-1f883d?style=for-the-badge" alt="Inference"></a>
-    <a href="index.html"><img src="https://img.shields.io/badge/docs-index.html-8250df?style=for-the-badge" alt="Docs"></a>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-57606a?style=for-the-badge" alt="License"></a>
-  </p>
-  <p>
-    <a href="#overview"><img src="https://img.shields.io/badge/Overview-open-24292f?style=flat-square" alt="Overview"></a>
-    <a href="#architecture"><img src="https://img.shields.io/badge/Architecture-open-24292f?style=flat-square" alt="Architecture"></a>
-    <a href="#quick-start"><img src="https://img.shields.io/badge/Quick_Start-open-24292f?style=flat-square" alt="Quick Start"></a>
-    <a href="#default-configuration"><img src="https://img.shields.io/badge/Defaults-open-24292f?style=flat-square" alt="Defaults"></a>
-    <a href="#documentation-page"><img src="https://img.shields.io/badge/Static_Docs-open-24292f?style=flat-square" alt="Static Docs"></a>
-  </p>
-</div>
+# PolyStrokeGraph v2 for Chemical Chart Curve Extraction
 
-> [!IMPORTANT]
-> This README is aligned with the current local implementation. The default training entry point is `CurveSOTAQueryNet` via `train.py --model sota`, which resolves to the lighter `chart` preset.
->
-> The default `chart` preset is tuned for chart images with legend-to-curve correspondence and up to roughly ten curve instances. Use `--preset legacy` to recover the heavier `60.85M` configuration.
->
-> The segmentation stack is the primary project in this repository. The standalone `mamba3.py` reference remains available as a compact implementation of the sequence-model core.
+This repository contains the current curve-extraction model used for chemical spectrum and scientific chart digitization. The active model is **PolyStrokeGraph v2**, which predicts each curve as an ordered polyline instead of only producing a binary curve mask.
 
-## Overview
+The repository is intentionally kept compact: it includes only the latest model code, dataset/metric utilities, and local visualization tools. Cluster submission scripts, old model variants, training logs, checkpoints, and report documents are not included.
 
-This repository combines two related parts:
+## Current Model
 
-- A chart curve instance segmentation system with a Mamba-3 spatial encoder
-- A minimal `mamba3.py` sequence-model implementation used by the spatial backbone and kept as a standalone reference
+PolyStrokeGraph v2 is designed for chart images annotated with LabelMe polylines:
 
-The segmentation side is the primary project in the current codebase. It includes `CurveInstanceMamba3Net`, the default `CurveSOTAQueryNet`, and an English `index.html` method page that can be published directly as a static site.
+- `curve_id`: ordered curve path annotations. Numbered and unnumbered `curve_id` labels are both supported.
+- `legend_id`: optional rectangle annotations for legends. If present, legend indices can correspond to curve indices.
 
-## Project Snapshot
+The model uses:
 
-<table>
-  <tr>
-    <td valign="top" width="33%">
-      <strong>Default Entry</strong><br>
-      <code>train.py --model sota</code><br><br>
-      Query-based instance segmentation with Hungarian matching, one-to-many supervision, and denoising queries.
-    </td>
-    <td valign="top" width="33%">
-      <strong>Backbone</strong><br>
-      <code>3 / 5 / 7 / 7</code> progressive branches<br><br>
-      Default chart preset uses a lighter Mamba encoder with local, directional, reverse, and snake <code>H / V</code> scans; the legacy preset retains <code>D45 / D135</code>.
-    </td>
-    <td valign="top" width="33%">
-      <strong>Decoder</strong><br>
-      <code>40</code> queries, <code>4</code> layers<br><br>
-      FPN fusion and <code>H/2</code> stem skip feed parallel instance and topology prediction heads; additive grid suppression is optional and disabled by default.
-    </td>
-  </tr>
-  <tr>
-    <td valign="top" width="33%">
-      <strong>Supervision</strong><br>
-      <code>14</code> core losses + conditional legend alignment<br><br>
-      The default chart preset keeps the query, centerline, crossing, boundary, direction, CAPE, PCC, and snake-offset terms active while leaving heavier auxiliaries for legacy mode or ablations.
-    </td>
-    <td valign="top" width="33%">
-      <strong>Inference</strong><br>
-      Quality-aware scoring + centerline-assisted recovery<br><br>
-      The default post-process path preserves genuine crossings, keeps close parallel curves apart with boundary evidence, and removes small fragments.
-    </td>
-    <td valign="top" width="33%">
-      <strong>Publishing</strong><br>
-      <a href="index.html"><code>index.html</code></a><br><br>
-      The repository already contains an English static method page suitable for GitHub Pages, Netlify, or Cloudflare Pages.
-    </td>
-  </tr>
-</table>
+- a lightweight visual encoder for chart texture and axis-context features
+- learned curve queries for instance-level curve prediction
+- ordered polyline regression for direct coordinate output
+- dense centerline priors to guide trajectory refinement
+- count/rank calibration to reduce duplicate curve predictions
+- query-component extraction, NMS, dynamic top-k, and centerline snap during evaluation
 
-## Quick Navigation
-
-<table>
-  <tr>
-    <td valign="top" width="33%">
-      <a href="#architecture"><strong>Architecture</strong></a><br>
-      Backbone, decoder, topology heads, and the train/infer split.
-    </td>
-    <td valign="top" width="33%">
-      <a href="#quick-start"><strong>Quick Start</strong></a><br>
-      Training, resume, ablation, profiling, and visualization commands.
-    </td>
-    <td valign="top" width="33%">
-      <a href="#default-configuration"><strong>Default Configuration</strong></a><br>
-      Training defaults, decoder settings, and inference thresholds.
-    </td>
-  </tr>
-  <tr>
-    <td valign="top" width="33%">
-      <a href="#data-format"><strong>Data Format</strong></a><br>
-      Supported JSON schemas and generated supervision tensors.
-    </td>
-    <td valign="top" width="33%">
-      <a href="#loss-system"><strong>Loss System</strong></a><br>
-      The reduced chart-default objective and legacy extras.
-    </td>
-    <td valign="top" width="33%">
-      <a href="#documentation-page"><strong>Documentation Page</strong></a><br>
-      Static publishing notes for the bundled English method page.
-    </td>
-  </tr>
-</table>
-
-## Highlights
-
-| Area | Current implementation | Why it matters |
-| --- | --- | --- |
-| Input | RGB + HSV + Scharr enhancement is enabled by default in the SOTA model. | Improves thin-curve separation under low contrast and cluttered backgrounds. |
-| Backbone | The default chart preset uses progressive branch schedules `3 / 5 / 7 / 7` over `H/4 -> H/32`; `legacy` keeps `3 / 5 / 9 / 9`. | Balances detail and long-range structure while cutting redundant deep branches for small-instance charts. |
-| Branch types | The chart preset uses local depthwise convolution, row/column Mamba, reverse row/column scans, and snake scans in `H / V`; the legacy preset also enables `D45 / D135`. | Preserves directional continuity while matching the simpler geometry of charts with few curves. |
-| Decoder | FPN fusion, `H/2` stem skip, additive grid-suppression bias, query decoder, and topology heads. | Preserves details while separating instance decoding from topology supervision. |
-| Training | Hungarian matching, lightweight one-to-many matching, denoising queries, EMA, and loss-ramp scheduling. | Improves optimization stability while reducing supervision noise in the small-instance regime. |
-| Losses | The codebase still implements 16+2 terms, but the chart preset activates a reduced core subset and conditionally uses legend contrastive alignment when `legend_patches` are present. | Keeps the default training path focused on connectivity and crossing quality instead of overloading optimization. |
-| Inference | Quality-aware scoring, centerline-assisted mask recovery, crossing/boundary-aware NMS, and fragment filtering. | Improves thin-curve recall without letting duplicates dominate the output. |
-| Legend path | Enabled in the chart preset and consumed by train/eval when `legend_patches` are supplied; when absent, the gate safely falls back to learned queries. | Lets the same model exploit legend priors in aligned charts without breaking the no-legend case. |
-
-## Architecture
-
-<table>
-  <tr>
-    <td valign="top" width="25%">
-      <strong>01. Input Stack</strong><br>
-      RGB + HSV + Scharr enhancement<br><br>
-      The default SOTA path augments raw RGB before the first convolutional stem.
-    </td>
-    <td valign="top" width="25%">
-      <strong>02. Progressive Encoder</strong><br>
-      <code>H/4 -> H/32</code> with <code>3 / 5 / 7 / 7</code> default branches<br><br>
-      Spatial Mamba blocks mix local depthwise paths with directional and snake scans for curved structures; the legacy preset adds diagonal snake branches.
-    </td>
-    <td valign="top" width="25%">
-      <strong>03. Dual Prediction Heads</strong><br>
-      Query decoder || topology heads<br><br>
-      Fused features feed instance-level queries and dense topology supervision in parallel.
-    </td>
-    <td valign="top" width="25%">
-      <strong>04. Split Endpoints</strong><br>
-      Train branch || infer branch<br><br>
-      Training aggregates matching and multi-group losses; inference keeps the query path dominant while centerline, crossing, and boundary logits assist post-processing.
-    </td>
-  </tr>
-</table>
-
-### Reference Flow
+## Repository Layout
 
 ```text
-Input image
-  -> RGB / HSV / Scharr enhancement
-  -> Progressive Mamba encoder
-     - Stage 0: H/4,  3 branches
-     - Stage 1: H/8,  5 branches
-     - Stage 2: H/16, 7 branches
-     - Stage 3: H/32, 7 branches
-  -> FPN + H/2 stem skip + optional grid bias
-  -> [ Query decoder || Pixel topology heads ]
-
-Train branch:
-  Hungarian + light O2M + DN + chart-core losses + EMA + LR schedule
-
-Infer branch:
-  query logits + quality + masks + centerline-assisted crossing/boundary-aware post-processing
-```
-
-## Model Variants
-
-The repository keeps two segmentation variants that share the same Mamba-style spatial backbone but target different use cases.
-
-| Variant | Class | Recommended use | What it predicts |
-| --- | --- | --- | --- |
-| Base | `CurveInstanceMamba3Net` | Baseline experiments, lighter ablations, dense pixel prediction | A composed curve mask, instance embeddings, and dense centerline/width/direction/crossing/grid heads |
-| SOTA | `CurveSOTAQueryNet` | Default training, instance-level evaluation, best overall performance | Query logits, per-instance masks, ordered `pred_polylines`, mask quality, and auxiliary topology heads |
-
-In short:
-
-- `Base` is a dense prediction baseline centered on `centerline + width -> composed_mask`.
-- `SOTA` is the main query-based instance segmentation model with matching, denoising, direct coordinate traces, centerline-assisted recovery, and crossing/boundary-aware post-processing.
-
-The training script defaults to:
-
-```bash
-python train.py --model sota --train_dir data/train --val_dir data/val
+.
+├── dataset.py                         # LabelMe parsing, augmentation, dataloaders
+├── evaluate.py                        # shared curve metrics
+├── curve_coordinates.py               # curve coordinate / mask utilities
+├── split_labelme_dataset.py           # train/val/test dataset splitting
+├── check_resize_alignment.py          # preprocessing alignment sanity check
+├── test_polystrokegraph_accuracy.py   # local accuracy and visualization script
+├── requirements.txt
+└── 新版模型/
+    ├── polystrokegraph_net_v2.py
+    ├── polystrokegraph_targets.py
+    ├── polystrokegraph_targets_v2.py
+    ├── train_polystrokegraph_v2.py
+    ├── evaluate_polystrokegraph.py
+    ├── curve_coordinates.py
+    └── local_polystrokegraph_eval_sweep.py
 ```
 
 ## Installation
@@ -193,409 +47,81 @@ python train.py --model sota --train_dir data/train --val_dir data/val
 pip install -r requirements.txt
 ```
 
-Optional extras:
+Use a CUDA-enabled PyTorch build when training on GPU.
 
-- `pycocotools` for official COCO AP
-- `pytest` for the test suite
+## Dataset Format
 
-## Quick Start
+Each chart image should have a paired LabelMe JSON file. The main supported labels are:
 
-### Training
+- `curve_id`, `curve_id_1`, `curve_id_2`, ... with `shape_type: "line"` or `shape_type: "polyline"`
+- `legend_id`, `legend_id_1`, `legend_id_2`, ... with `shape_type: "rectangle"`
 
-```bash
-# Base model
-python train.py --model base --train_dir data/train --val_dir data/val
+Unnumbered curves are treated as independent curve instances. This is intentional because some images do not contain legends or ordered curve IDs.
 
-# Default SOTA model
-python train.py --model sota --train_dir data/train --val_dir data/val \
-    --batch_size 4 --img_size 512 --epochs 100 --lr 2e-4
-
-# Legacy heavier preset
-python train.py --model sota --preset legacy --train_dir data/train --val_dir data/val
-
-# Resume from checkpoint
-python train.py --model sota --train_dir data/train --resume checkpoints/last.pth
-
-# Ablation: disable legend-guided queries
-python train.py --model sota --train_dir data/train --val_dir data/val \
-    --no_legend_queries
-
-# Ablation: disable the direct coordinate/polyline head
-python train.py --model sota --train_dir data/train --val_dir data/val \
-    --no_polyline_head
-
-# Optional: enable grid suppression only when the dataset includes grid labels
-python train.py --model sota --train_dir data/train --val_dir data/val \
-    --grid_suppression
-```
-
-### Analysis and Utility Scripts
+Example split command:
 
 ```bash
-# Profile model size / FLOPs / throughput
-python profile_model.py --model sota --img_size 512
-python profile_model.py --model base --img_size 512 --device cpu
-
-# Visualize snake offsets from a checkpoint
-python visualize_offsets.py --checkpoint checkpoints/best.pth --image test.png
-python visualize_offsets.py --checkpoint checkpoints/best.pth --image test.png --stage 2
-python visualize_offsets.py --checkpoint checkpoints/best.pth --image test.png --preset legacy
-
-# Export per-curve pixel/data coordinates
-python predict.py --image test.png --checkpoint checkpoints/best.pth --output test_curves.json
-python predict.py --image test.png --checkpoint checkpoints/best.pth \
-    --calibration calibration.json --output test_curves.json --overlay test_overlay.png
-python axis_calibration.py --detections yolo_ticks.json --output calibration.json
-python predict.py --image test.png --checkpoint checkpoints/best.pth \
-    --axis_detections yolo_ticks.json --output test_curves.json
-
-# Inspect dataset tensors and save a debug figure
-python dataset.py data/train
+python split_labelme_dataset.py \
+  --src /path/to/labelme_dataset \
+  --out /path/to/dataset_split \
+  --train_ratio 0.8 \
+  --val_ratio 0.1 \
+  --test_ratio 0.1
 ```
 
-<details>
-<summary><strong>Minimal Mamba-3 Reference</strong></summary>
-
-<br>
-
-The repository also keeps the original minimal sequence-model reference:
-
-```bash
-python examples/demo_mamba_lm.py
-python mamba3.py
-```
-
-</details>
-
-## Data Format
-
-Supported directory layouts:
+Expected split layout:
 
 ```text
-data/
-  train/
-    images/  *.jpg | *.png | *.jpeg | *.bmp | *.tiff
-    labels/  *.json
+dataset_split/
+├── train/
+├── val/
+└── test/
 ```
 
-Or place image files and matching JSON files in the same directory.
+## Training Entry
 
-Supported JSON variants:
-
-- LabelMe `shapes` with `shape_type` in `linestrip`, `line`, `polyline`, or `lines`
-- Custom `{"curves": [...]}`
-- Custom `{"legends": [...]}`
-- Custom `{"annotations": [...]}`
-
-Example:
-
-```json
-{
-  "shapes": [
-    {
-      "shape_type": "linestrip",
-      "points": [[x0, y0], [x1, y1], [x2, y2]],
-      "label": "curve_1"
-    }
-  ]
-}
-```
-
-Legend-aware annotations are supported when labels or fields identify
-`curve_id_*` and `legend_id_*`. `legend_id_*` can be a `linestrip` handle or a
-LabelMe `rectangle` around the legend handle. Unknown polyline labels remain backward
-compatible and are treated as curves. Legend polylines are not rasterized into
-curve supervision; they are converted into variable-length `legend_patches`
-for the legend-guided query path.
-
-Recommended LabelMe-style example:
-
-```json
-{
-  "shapes": [
-    {"shape_type": "linestrip", "label": "curve_id_1", "points": [[10, 40], [90, 40]]},
-    {"shape_type": "rectangle", "label": "legend_id_1", "points": [[70, 8], [92, 15]]}
-  ]
-}
-```
-
-The dataset pipeline rasterizes polyline annotations into supervision tensors including:
-
-- `curve_mask`
-- `centerline_mask`
-- `instance_ids`
-- `instance_masks`
-- `instance_valid`
-- `curve_ids`
-- `direction_vectors`
-- `crossing_mask`
-- `boundary_mask`
-- `layering_target`
-- `grid_mask`
-
-Notes:
-
-- `grid_mask` is only used when you explicitly enable the grid branch with `--grid_suppression`; the default chart pipeline keeps it disabled.
-- `instance_masks` preserve overlapping GT ownership at crossings; `instance_ids` is kept for compatibility and dense auxiliary losses.
-- `legend_patches` are emitted automatically when `legend_id` annotations are present.
-- `layering_target` is created as a placeholder and is only useful if you add real layering annotations.
-- The base model no longer predicts `layering_logits`; layering remains an optional SOTA-only head controlled by `use_layering_head`.
-
-## Default Configuration
-
-### Training Defaults
-
-| Item | Default |
-| --- | --- |
-| model | `sota` |
-| image size | `512` |
-| batch size | `4` |
-| epochs | `100` |
-| learning rate | `2e-4` |
-| weight decay | `1e-4` |
-| grad clip | `1.0` |
-| warmup epochs | `5` |
-| ema decay | `0.999` |
-| loss ramp epochs | `10` |
-| preset | `chart` |
-| encoder dims | `64 / 128 / 224 / 384` |
-| blocks per stage | `2 / 2 / 3 / 2` |
-| decoder dim | `128` |
-| num queries | `40` |
-| polyline points | `128` |
-| query layers | `4` |
-| query heads | `8` |
-| align top-k | `48` |
-| cross-attn top-k | `384` |
-| query routing | `True` |
-| memory bottleneck ratio | `0.375` |
-| denoising groups | `1` |
-| denoising noise scale | `0.3` |
-| legend-guided queries | `True` when `legend_patches` are provided |
-| label schema | `curve_legend` |
-| uncertainty weighting | `False` in `chart`, `True` in `legacy` |
-
-### Inference Defaults
-
-| Item | Default |
-| --- | --- |
-| score threshold | `0.35` |
-| mask threshold | `0.5` |
-| top-k | `24` |
-| min pixels | `24` |
-| minimum area ratio | `8e-5` |
-| recovery low threshold | `0.35` |
-| recovery score threshold | `0.55` |
-| centerline support threshold | `0.35` |
-| boundary suppress threshold | `0.55` |
-| boundary confidence threshold | `0.45` |
-| boundary IoU override | `0.9` |
-| component minimum pixels | `12` |
-| max components per query | `2` |
-| binary close iterations | `1` |
-| NMS IoU | `0.7` |
-| crossing IoU override | `0.92` |
-| crossing confidence threshold | `0.4` |
-| crossing minimum overlap | `5` |
-| quality power | `1.0` |
-
-## Evaluation
-
-Validation during training uses `evaluate.py` with an extraction-first metric design.
-
-Primary metrics for the repository's final goal, curve segmentation and extraction:
-
-- `curve_iou`, `curve_dice`: overlap quality of the final extracted curve mask
-- `curve_precision`, `curve_recall`: how cleanly the extracted curve set covers GT curves
-- `curve_cldice`: topology-aware quality of the extracted curves
-- `skeleton_recall`: how much of the GT centerline is covered by the final extracted result
-- `curve_connectivity`, `curve_fragmentation`, `curve_endpoint_error`: topology diagnostics for continuity, over-fragmentation, and endpoint noise
-- `crossing_iou`, `crossing_precision`, `crossing_recall`, `crossing_f1`: dense crossing-region quality
-- `split_rate`, `merge_rate`, `instance_count_error`: instance-level over-splitting and over-merging diagnostics
-- `coord_chamfer_px`, `coord_hausdorff_px`, `coord_endpoint_error_px`, `coord_match_rate`: coordinate quality; SOTA validation uses `pred_polylines` when available and falls back to mask-to-polyline tracing otherwise
-
-Auxiliary dense-head diagnostics:
-
-- `centerline_iou`, `centerline_dice`
-- `centerline_precision`, `centerline_recall`
-
-Instance-level metrics for the default `CurveSOTAQueryNet` only:
-
-- `mAP50`, `mAP75`, and `mAP50:95`
-- `PQ`
-- Optional official COCO AP via `pycocotools`: `coco_mAP50`, `coco_mAP75`, and `coco_mAP50:95`
-
-Important detail:
-
-- For `CurveSOTAQueryNet`, instance metrics and merged curve-mask metrics are computed from the post-processed inference results, not from raw decoder queries.
-- For the base model, `curve_*` metrics are computed from the dense `composed_mask`.
-- `COCO AP` is treated as a supplemental instance-separation metric, not the primary metric for curve extraction quality.
-
-## Loss System
-
-The codebase still implements the full 16+2-term SOTA criterion, but the default `chart` preset activates a reduced subset:
-
-- Group A: `cls`, `mask`, `dice`, `quality`, `aux`, `dn_mask`, `otm`
-- Group B: `centerline`, `crossing`, `boundary`, `direction`
-- Group C: `cape`, `pcc`
-- Group D: `snake_offset`
-- Group E: `legend_contrastive` when `legend_patches` are supplied
-- Default zero-weight terms in `chart`: `grid`, `topograph`, `efd`
-
-The heavier `legacy` preset re-enables uncertainty weighting and restores the larger auxiliary set for ablations or replication.
-
-## Optional Modules and Caveats
-
-- Legend-guided modules `A / LCAB / LSAB / LGB / C / E` are enabled in the chart preset; they provide modality-aware color/shape guidance when the data pipeline supplies `legend_patches`, and otherwise the gate falls back and `legend_contrastive` evaluates to zero.
-- `use_style_head` and `use_layering_head` are disabled by default and should only be enabled when matching annotations exist.
-- The default `--label_schema curve_legend` forcibly keeps `style_head`, `layering_head`, `efd_head`, and `grid_suppression` out of the main training path. Use `--label_schema full` only for research ablations with matching labels.
-- `crossing_logits`, `centerline_logits`, and `boundary_logits` all participate in inference-time refinement or suppression logic in the current chart preset.
-- `use_stem_skip` and `use_grid_suppression` are real backbone switches; `stem skip` stays on by default, while `grid suppression` is off by default and can be re-enabled with `--grid_suppression`.
-
-## Axis Calibration
-
-If an external YOLO/OCR model detects tick-value boxes, convert them into the
-calibration format used by `predict.py`:
+The active training entry is:
 
 ```bash
-python axis_calibration.py --detections yolo_ticks.json --output calibration.json
+python 新版模型/train_polystrokegraph_v2.py \
+  --train_dir /path/to/dataset_split/train \
+  --val_dir /path/to/dataset_split/val \
+  --output_dir checkpoints_polystrokegraph_v2 \
+  --img_size 512 \
+  --batch_size 4 \
+  --epochs 30 \
+  --lr 2e-4 \
+  --num_queries 12 \
+  --polyline_points 192 \
+  --stage query_refine
 ```
 
-Detection JSON can be a list or a dictionary with a `detections` field:
+For long training, checkpoints should be stored outside the Git repository. The `.gitignore` excludes checkpoint and log outputs by default.
 
-```json
-{
-  "detections": [
-    {"label": "x_tick", "bbox": [100, 470, 130, 490], "value": 400},
-    {"label": "x_tick", "bbox": [500, 470, 530, 490], "value": 4000},
-    {"label": "y_tick", "bbox": [20, 420, 55, 440], "value": 0.0},
-    {"label": "y_tick", "bbox": [20, 80, 55, 100], "value": 1.0}
-  ]
-}
-```
-
-The tool also supports your four-label mark/text schema. Use point shapes for
-tick marks and rectangle shapes for tick-value boxes; the numeric OCR result can
-live in `text`, `description`, `value`, or `ocr`:
-
-```json
-{
-  "shapes": [
-    {"label": "x mark", "shape_type": "point", "points": [[100, 470]]},
-    {"label": "x text", "shape_type": "rectangle", "points": [[82, 475], [118, 492]], "text": "400"},
-    {"label": "y mark", "shape_type": "point", "points": [[72, 420]]},
-    {"label": "y text", "shape_type": "rectangle", "points": [[20, 410], [62, 432]], "text": "0.0"}
-  ]
-}
-```
-
-The synthetic generator at
-`D:\数据标注\合成曲线生成器\chemical_curve_generator_labelme.py` can emit the
-same four labels with numeric values in `description`; use `--legend-prob` to
-match the real legend/no-legend mixture.
-
-Then export calibrated curve coordinates directly:
+## Local Visualization / Accuracy Check
 
 ```bash
-python predict.py --image test.png --checkpoint checkpoints/best.pth \
-    --calibration calibration.json --output test_curves.json
+python test_polystrokegraph_accuracy.py \
+  --data_dir /path/to/labelme_dataset \
+  --weights /path/to/best.pth \
+  --output_dir accuracy_vis \
+  --score_thresh 0.04 \
+  --top_k 12
 ```
 
-After the curve model is trained, the existing YOLO axis detector can be used
-as an inference-only companion.  This does not change Mamba3 training:
+The script overlays ground-truth and predicted curves, reports pixel-level point accuracy, and helps diagnose duplicate predictions, endpoint drift, and curve-shape errors.
 
-```bash
-python yolo_axis_detector.py \
-    --weights "F:/Spectral Scale Inspection/chart_training/mixed_L_Final_v4_DoubleY(fourth)/weights/best.pt" \
-    --source test.png \
-    --output_dir digitization_check \
-    --save_overlay
-```
+## Main Evaluation Metrics
 
-Or run the combined post-training digitization path:
+- `extract_success_3px / extract_success_5px`: fraction of ground-truth curves recovered within the relaxed 3 px or 5 px extraction tolerance.
+- `centerline_point_acc_2px / 3px / 5px / 8px`: fraction of sampled curve points whose nearest prediction is within the pixel tolerance.
+- `centerline_success_rate_3px / 5px`: fraction of curves whose average matched-point error is within the tolerance.
+- `centerline_strict_success_rate_3px / 5px`: stricter success rate that also considers endpoint and coverage constraints.
+- `centerline_instance_f1_5px`: instance-level F1 for predicted curve instances at 5 px tolerance.
+- `centerline_chamfer_px`: bidirectional nearest-neighbor distance between predicted and annotated curve point sets.
+- `curve_count_error`: relative error between predicted and ground-truth curve counts.
+- `coordinate_score` and `trajectory_score`: composite model-selection scores balancing curve localization, instance separation, and ordered trajectory quality.
 
-```bash
-python predict.py --image test.png --checkpoint checkpoints/best.pth \
-    --axis_yolo_weights "F:/Spectral Scale Inspection/chart_training/mixed_L_Final_v4_DoubleY(fourth)/weights/best.pt" \
-    --axis_output test_axis_yolo.json \
-    --calibration_output test_calibration.json \
-    --output test_curves.json \
-    --overlay test_overlay.png
-```
+## Notes
 
-YOLO alone does not know the numeric tick values.  The recommended OCR backend
-is PaddleOCR / PP-OCRv5 because it is strong on small scene text and angled
-text.  Install the optional OCR packages, then run:
-
-```bash
-python predict.py --image test.png --checkpoint checkpoints/best.pth \
-    --axis_yolo_weights "F:/Spectral Scale Inspection/chart_training/mixed_L_Final_v4_DoubleY(fourth)/weights/best.pt" \
-    --axis_ocr paddleocr \
-    --axis_output test_axis_yolo.json \
-    --calibration_output test_calibration.json \
-    --output test_curves.json
-```
-
-Use `--axis_ocr auto` to try PaddleOCR first and then fall back to Tesseract /
-EasyOCR if installed.  If no OCR is available, manually fill the text boxes'
-`text` / `description` / `value` fields before calling `axis_calibration.py`.
-
-## Tests
-
-<details>
-<summary><strong>Run segmentation-side tests</strong></summary>
-
-<br>
-
-```bash
-pytest tests/test_curve_model.py
-pytest tests/test_curve_loss.py
-pytest tests/test_curve_eval.py
-pytest tests/test_legend.py
-```
-
-</details>
-
-<details>
-<summary><strong>Run minimal Mamba-3 reference tests</strong></summary>
-
-<br>
-
-```bash
-pytest tests/test_mimo.py
-pytest tests/test_parity.py
-pytest tests/test_text.py
-```
-
-</details>
-
-## Repository Layout
-
-| Path | Purpose |
-| --- | --- |
-| `train.py` | training entry point for base and SOTA models |
-| `curve_sota_query_seg.py` | default query-based segmentation model and criterion |
-| `mamba3_curve_instance_seg.py` | base segmentation model and spatial encoder |
-| `mamba3.py` | minimal Mamba-3 sequence-model implementation |
-| `dataset.py` | polyline dataset parsing, rasterization, and augmentation |
-| `evaluate.py` | validation metrics and COCO AP helpers |
-| `profile_model.py` | profiling utility |
-| `visualize_offsets.py` | snake offset visualization |
-| `legend_encoder.py` | optional legend-guided query components |
-| `tests/` | segmentation and minimal-model tests |
-| `index.html` | English static method page |
-
-## Documentation Page
-
-> [!TIP]
-> `index.html` is ready to be published as a static webpage through GitHub Pages, Netlify, or Cloudflare Pages.
-
-## Credits
-
-- Albert Gu and Tri Dao for the Mamba architecture family
-- `tommyip/mamba2-minimal` for the SSD chunking reference that inspired the pure PyTorch path
-- `johnma2006/mamba-minimal` for the minimal and educational implementation style
-
-## License
-
-This project is released under the Apache 2.0 license. See `LICENSE`.
+This repository does not include datasets, trained weights, cluster scripts, or generated reports. Place datasets and checkpoints outside the repository before running experiments.

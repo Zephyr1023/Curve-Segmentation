@@ -1,25 +1,16 @@
 # Python cache
 __pycache__/
-*.pyc
-*.pyo
-*.pyd
+*.py[cod]
 
 # Virtual environments
 .venv/
 venv/
 env/
 
-# Test and coverage artifacts
-.pytest_cache/
-.coverage
-htmlcov/
-
-# IDE / editor files
+# IDE / OS files
 .idea/
-.claude/
+.vscode/
 *.iml
-
-# OS files
 .DS_Store
 Thumbs.db
 
@@ -28,8 +19,14 @@ build/
 dist/
 *.egg-info/
 
+# Local datasets
+*_split/
+全部数据*/
+已标注*/
+quick_test*/
+quick test*/
+
 # Training outputs and checkpoints
-checkpoints/
 checkpoints*/
 training_logs/
 outputs/
@@ -40,15 +37,14 @@ logs/
 *.pth
 *.ckpt
 
-# Generated debug / inference files
+# Generated evaluation / visualization outputs
+accuracy_vis*/
 dataset_debug.png
 *_pred.jpg
-accuracy_vis/
-accuracy_vis*/
+*_pred.png
+*.csv
 
-# Local datasets and temporary packaging workspaces
-全部数据_split/
-第二次训练/
+# Local packaging workspaces
 github_upload_package/
 github_push_work/
 .tmp*/
