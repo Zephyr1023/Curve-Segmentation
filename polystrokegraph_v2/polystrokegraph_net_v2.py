@@ -98,6 +98,47 @@ class PolyStrokeGraphV2Config:
     centerline_snap_iters: int = 1
     centerline_snap_detach: bool = True
     centerline_snap_min_prob: float = 0.02
+    centerline_graph_refine_iters: int = 0
+    centerline_graph_refine_radius: float = 0.020
+    centerline_graph_refine_grid: int = 7
+    centerline_graph_refine_step: float = 0.020
+    centerline_graph_refine_strength: float = 1.0
+    centerline_graph_refine_detach: bool = True
+    centerline_chamfer_refine_iters: int = 0
+    centerline_chamfer_refine_radius: float = 0.030
+    centerline_chamfer_refine_grid: int = 9
+    centerline_chamfer_refine_step: float = 0.012
+    centerline_chamfer_refine_strength: float = 1.0
+    centerline_chamfer_refine_endpoint_boost: float = 0.75
+    centerline_chamfer_refine_detach: bool = True
+    endpoint_refine_iters: int = 0
+    endpoint_refine_radius: float = 0.028
+    endpoint_refine_grid: int = 7
+    endpoint_refine_step: float = 0.010
+    endpoint_refine_strength: float = 1.0
+    endpoint_refine_spread: float = 0.080
+    endpoint_refine_detach: bool = True
+    enable_query_ownership: bool = False
+    use_pdc_edge_adapter: bool = False
+    pdc_edge_aux_only: bool = False
+    pdc_edge_gate_init: float = -4.0
+    deformable_traj_refine_layers: int = 0
+    deformable_traj_refine_points: int = 4
+    deformable_traj_refine_radius: float = 0.035
+    deformable_traj_refine_step: float = 0.008
+    deformable_traj_refine_strength: float = 1.0
+    deformable_traj_refine_gate_init: float = -5.0
+    deformable_traj_refine_min_gate: float = 0.0
+    deformable_traj_refine_delta_init_std: float = 0.0
+    ordered_traj_refine_layers: int = 0
+    ordered_traj_refine_step: float = 0.018
+    ordered_traj_refine_strength: float = 1.0
+    ordered_traj_refine_gate_init: float = -2.0
+    ordered_traj_refine_min_gate: float = 0.05
+    ordered_traj_refine_delta_init_std: float = 0.0005
+    ordered_traj_refine_endpoint_boost: float = 1.5
+    ordered_traj_refine_local_window: int = 0
+    dense_only: bool = False
 
 
 @dataclass
@@ -110,11 +151,16 @@ class PolyStrokeLossWeightsV2:
     score_rank: float = 0.0
     instance_sep: float = 0.0
     centerline_pull: float = 0.0
+    query_coverage: float = 0.0
+    endpoint_coverage: float = 0.0
+    ownership: float = 0.0
+    ownership_skeleton: float = 0.0
     mode: float = 0.20
 
     # Primary trajectory losses.
     geom: float = 10.0
     endpoint: float = 3.0
+    endpoint_band: float = 0.0
     chamfer: float = 0.60
     tangent: float = 0.25
     uncertainty: float = 0.03
@@ -126,9 +172,13 @@ class PolyStrokeLossWeightsV2:
     render_geo: float = 0.80
     render_visible: float = 0.25
     dense_centerline: float = 0.15
+    dense_endpoint: float = 0.0
+    line_edge: float = 0.0
     dense_curve: float = 0.0
     direction: float = 0.0
     dense_crossing: float = 0.05
+    dense_legend: float = 0.0
+    legend_suppress: float = 0.0
 
     # Junction / identity.  Kept lower than geometry to avoid destabilizing
     # early coordinate learning.
@@ -154,6 +204,8 @@ class PolyStrokeLossWeightsV2:
         w.score_rank = 0.05
         w.instance_sep = 0.08
         w.centerline_pull = 0.35
+        w.query_coverage = 0.20
+        w.endpoint_coverage = 0.15
         w.geom = 15.0
         w.endpoint = 4.0
         w.chamfer = 1.00
@@ -166,8 +218,9 @@ class PolyStrokeLossWeightsV2:
         w.render_geo = 0.35
         w.render_visible = 0.0
         w.dense_centerline = 1.00
+        w.dense_endpoint = 0.25
         w.dense_curve = 0.0
-        w.direction = 0.0
+        w.direction = 0.15
         w.dense_crossing = 0.0
         w.junction_pair = 0.0
         w.junction_point = 0.0
@@ -190,6 +243,8 @@ class PolyStrokeLossWeightsV2:
         w.score_rank = 0.04
         w.instance_sep = 0.02
         w.centerline_pull = 0.80
+        w.query_coverage = 0.35
+        w.endpoint_coverage = 0.25
         w.mode = 0.0
         w.geom = 36.0
         w.endpoint = 12.0
@@ -202,6 +257,7 @@ class PolyStrokeLossWeightsV2:
         w.render_geo = 0.08
         w.render_visible = 0.0
         w.dense_centerline = 0.0
+        w.dense_endpoint = 0.0
         w.dense_curve = 0.0
         w.direction = 0.0
         w.dense_crossing = 0.0
@@ -223,6 +279,8 @@ class PolyStrokeLossWeightsV2:
         w.score_rank = 0.0
         w.instance_sep = 0.0
         w.centerline_pull = 0.0
+        w.query_coverage = 0.0
+        w.endpoint_coverage = 0.0
         w.mode = 0.0
         w.geom = 0.0
         w.endpoint = 0.0
@@ -235,8 +293,9 @@ class PolyStrokeLossWeightsV2:
         w.render_geo = 0.0
         w.render_visible = 0.0
         w.dense_centerline = 3.00
+        w.dense_endpoint = 1.50
         w.dense_curve = 0.0
-        w.direction = 0.0
+        w.direction = 0.25
         w.dense_crossing = 0.0
         w.junction_pair = 0.0
         w.junction_point = 0.0
@@ -256,6 +315,8 @@ class PolyStrokeLossWeightsV2:
         w.count = 0.80
         w.score_rank = 0.25
         w.centerline_pull = 0.0
+        w.query_coverage = 0.0
+        w.endpoint_coverage = 0.0
         w.mode = 0.0
         w.instance_sep = 0.0
         w.geom = 0.0
@@ -269,6 +330,7 @@ class PolyStrokeLossWeightsV2:
         w.render_geo = 0.0
         w.render_visible = 0.0
         w.dense_centerline = 0.0
+        w.dense_endpoint = 0.0
         w.dense_curve = 0.0
         w.direction = 0.0
         w.dense_crossing = 0.0
@@ -364,6 +426,99 @@ def _scharr_features(images: Tensor) -> Tensor:
     return torch.cat([gx, gy, gm], dim=1)
 
 
+class PixelDifferenceConv2d(nn.Conv2d):
+    """Central-difference convolution inspired by PiDiNet/PDC.
+
+    It learns normal 3x3 filters, then subtracts a weighted center response so
+    the layer is sensitive to local pixel differences rather than raw color
+    alone.  This is a compact fit for chart curves: it gives the encoder a
+    trainable thin-line/edge prior without adding a separate heavy edge model.
+    """
+
+    def __init__(self, *args, theta: float = 0.7, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.theta = float(theta)
+
+    def forward(self, x: Tensor) -> Tensor:
+        out = F.conv2d(
+            x,
+            self.weight,
+            self.bias,
+            self.stride,
+            self.padding,
+            self.dilation,
+            self.groups,
+        )
+        if float(self.theta) == 0.0 or self.weight.shape[-2:] != (3, 3):
+            return out
+        kernel_sum = self.weight.sum(dim=(2, 3), keepdim=True)
+        center = F.conv2d(
+            x,
+            kernel_sum,
+            None,
+            self.stride,
+            0,
+            self.dilation,
+            self.groups,
+        )
+        return out - float(self.theta) * center
+
+
+class PDCConvGNAct(nn.Module):
+    def __init__(self, in_ch: int, out_ch: int, stride: int = 1, theta: float = 0.7):
+        super().__init__()
+        self.block = nn.Sequential(
+            PixelDifferenceConv2d(in_ch, out_ch, 3, stride=stride, padding=1, bias=False, theta=theta),
+            nn.GroupNorm(_group_count(out_ch), out_ch),
+            nn.GELU(),
+        )
+
+    def forward(self, x: Tensor) -> Tensor:
+        return self.block(x)
+
+
+class PDCResidualBlock(nn.Module):
+    def __init__(self, channels: int, dropout: float = 0.0):
+        super().__init__()
+        self.pdc = PixelDifferenceConv2d(channels, channels, 3, padding=1, groups=channels, bias=False, theta=0.7)
+        self.pw1 = nn.Conv2d(channels, channels * 2, 1, bias=False)
+        self.gn = nn.GroupNorm(_group_count(channels * 2), channels * 2)
+        self.pw2 = nn.Conv2d(channels * 2, channels, 1, bias=False)
+        self.drop = nn.Dropout2d(dropout) if dropout > 0 else nn.Identity()
+        nn.init.zeros_(self.pw2.weight)
+
+    def forward(self, x: Tensor) -> Tensor:
+        y = self.pdc(x)
+        y = self.pw2(self.drop(F.gelu(self.gn(self.pw1(y)))))
+        return x + y
+
+
+class LineEdgeFeatureAdapter(nn.Module):
+    """PiDiNet-lite branch for learnable line/edge evidence."""
+
+    def __init__(self, out_channels: int, dropout: float = 0.0):
+        super().__init__()
+        in_ch = 9  # RGB + HSV + Scharr gx/gy/magnitude
+        hidden = max(24, out_channels // 2)
+        self.stem = PDCConvGNAct(in_ch, hidden, stride=2, theta=0.7)
+        self.blocks = nn.Sequential(
+            PDCResidualBlock(hidden, dropout),
+            PDCResidualBlock(hidden, dropout),
+        )
+        self.proj = nn.Sequential(
+            ConvGNAct(hidden, out_channels, 1, 1, 0),
+            ResidualConvBlock(out_channels, dropout),
+        )
+        self.edge_logits = nn.Conv2d(hidden, 1, 1)
+        nn.init.constant_(self.edge_logits.bias, -4.0)
+
+    def forward(self, images: Tensor, return_feature: bool = True) -> Tuple[Optional[Tensor], Tensor]:
+        x = torch.cat([images, _rgb_to_hsv(images), _scharr_features(images)], dim=1)
+        h = self.blocks(self.stem(x))
+        feat = self.proj(h) if bool(return_feature) else None
+        return feat, self.edge_logits(h)
+
+
 class OptionalHFContextAdapter(nn.Module):
     """Optional universal/EUPE-style context adapter.
 
@@ -427,6 +582,8 @@ class StrokeContextEncoderV2(nn.Module):
         d = cfg.decoder_dim
 
         self.stem_half = ConvGNAct(cfg.in_channels + extra, c1, 3, 2, 1)       # H/2
+        self.line_edge_adapter = LineEdgeFeatureAdapter(c1, cfg.dropout) if bool(cfg.use_pdc_edge_adapter) else None
+        self.line_edge_gate = nn.Parameter(torch.tensor(float(cfg.pdc_edge_gate_init)))
         self.stroke_refine = nn.Sequential(ResidualConvBlock(c1, cfg.dropout), ResidualConvBlock(c1, cfg.dropout))
         self.down1 = ConvGNAct(c1, c2, 3, 2, 1)                                # H/4
         self.block1 = nn.Sequential(ResidualConvBlock(c2, cfg.dropout), ResidualConvBlock(c2, cfg.dropout))
@@ -455,9 +612,16 @@ class StrokeContextEncoderV2(nn.Module):
             feats.append(_scharr_features(images))
         return torch.cat(feats, dim=1)
 
-    def forward(self, images: Tensor) -> Tuple[Tensor, List[Tensor]]:
+    def forward(self, images: Tensor) -> Tuple[Tensor, List[Tensor], Optional[Tensor]]:
         x = self._augment_input(images)
-        f2_raw = self.stroke_refine(self.stem_half(x))
+        edge_logits_h2: Optional[Tensor] = None
+        f2_raw = self.stem_half(x)
+        if self.line_edge_adapter is not None:
+            aux_only = bool(getattr(self.cfg, "pdc_edge_aux_only", False))
+            edge_feat, edge_logits_h2 = self.line_edge_adapter(images, return_feature=not aux_only)
+            if (not aux_only) and edge_feat is not None:
+                f2_raw = f2_raw + torch.sigmoid(self.line_edge_gate).to(dtype=f2_raw.dtype) * edge_feat
+        f2_raw = self.stroke_refine(f2_raw)
         f4_raw = self.block1(self.down1(f2_raw))
         f8_raw = self.block2(self.down2(f4_raw))
         f16_raw = self.block3(self.down3(f8_raw))
@@ -485,7 +649,7 @@ class StrokeContextEncoderV2(nn.Module):
             p8,
             p16,
         ]
-        return fused, pyramid
+        return fused, pyramid, edge_logits_h2
 
 
 # ---------------------------------------------------------------------------
@@ -662,6 +826,795 @@ class CurvePointDecoderLayerV2(nn.Module):
         return point_tokens, curve_tokens, coords
 
 
+class CenterlineGraphRefiner(nn.Module):
+    """DeformCL-inspired local graph refiner for ordered curve points.
+
+    The dense centerline head already sees the thin stroke well.  This module
+    lets each query polyline use that evidence through local centerline windows
+    and 1D message passing over neighboring points, instead of a fixed
+    hand-crafted snap step.
+    """
+
+    def __init__(self, cfg: PolyStrokeGraphV2Config):
+        super().__init__()
+        self.cfg = cfg
+        d = cfg.decoder_dim
+        self.sampler = MultiScaleCurveDeformableSampler(
+            d,
+            num_scales=4,
+            offsets=cfg.sample_offsets,
+        )
+        self.coord_proj = nn.Sequential(nn.Linear(2, d), nn.GELU(), nn.Linear(d, d))
+        self.center_proj = nn.Sequential(nn.Linear(7, d), nn.GELU(), nn.Linear(d, d))
+        self.mixer = PointSequenceMixer(d, ff_mult=cfg.point_ff_mult, dropout=cfg.dropout)
+        self.delta_head = nn.Sequential(
+            nn.LayerNorm(d),
+            nn.Linear(d, d // 2),
+            nn.GELU(),
+            nn.Linear(d // 2, 2),
+        )
+        self.gate_head = nn.Sequential(
+            nn.LayerNorm(d),
+            nn.Linear(d, d // 2),
+            nn.GELU(),
+            nn.Linear(d // 2, 1),
+        )
+        nn.init.zeros_(self.delta_head[-1].weight)
+        nn.init.zeros_(self.delta_head[-1].bias)
+        nn.init.zeros_(self.gate_head[-1].weight)
+        nn.init.constant_(self.gate_head[-1].bias, -5.0)
+
+    @staticmethod
+    def _sample_maps(maps: Tensor, coords: Tensor) -> Tensor:
+        b, q, k, _ = coords.shape
+        grid = coords.mul(2.0).sub(1.0).view(b, q * k, 1, 2)
+        sampled = F.grid_sample(
+            maps,
+            grid,
+            mode="bilinear",
+            padding_mode="border",
+            align_corners=True,
+        )
+        return sampled.squeeze(-1).transpose(1, 2).view(b, q, k, maps.shape[1])
+
+    def _centerline_features(self, coords: Tensor, centerline_logits: Optional[Tensor]) -> Tensor:
+        b, q, k, _ = coords.shape
+        if centerline_logits is None:
+            return coords.new_zeros((b, q, k, 7))
+
+        center = torch.sigmoid(centerline_logits.float())
+        if bool(self.cfg.centerline_graph_refine_detach):
+            center = center.detach()
+        center = center.to(dtype=coords.dtype)
+        gx = F.pad(center[..., :, 2:] - center[..., :, :-2], (1, 1, 0, 0)) * 0.5
+        gy = F.pad(center[..., 2:, :] - center[..., :-2, :], (0, 0, 1, 1)) * 0.5
+        point_info = self._sample_maps(torch.cat([center, gx, gy], dim=1), coords)
+
+        radius = float(self.cfg.centerline_graph_refine_radius)
+        grid_size = int(self.cfg.centerline_graph_refine_grid)
+        if grid_size % 2 == 0:
+            grid_size += 1
+        if radius <= 0.0 or grid_size <= 1:
+            local_delta = coords.new_zeros((b, q, k, 2))
+            local_max = point_info[..., 0:1]
+            local_mean = point_info[..., 0:1]
+            return torch.cat([point_info, local_delta, local_max, local_mean], dim=-1)
+
+        offsets_1d = torch.linspace(-radius, radius, grid_size, device=coords.device, dtype=coords.dtype)
+        oy, ox = torch.meshgrid(offsets_1d, offsets_1d, indexing="ij")
+        offsets = torch.stack([ox.reshape(-1), oy.reshape(-1)], dim=-1).view(1, 1, 1, grid_size * grid_size, 2)
+        candidates = (coords.unsqueeze(3) + offsets).clamp(0.0, 1.0)
+        n = candidates.shape[3]
+        sample_grid = candidates.mul(2.0).sub(1.0).reshape(b, q * k, n, 2)
+        vals = F.grid_sample(
+            center,
+            sample_grid,
+            mode="bilinear",
+            padding_mode="border",
+            align_corners=True,
+        ).reshape(b, q, k, n)
+        weights = vals.clamp_min(1e-6)
+        local_center = (candidates * weights.unsqueeze(-1)).sum(dim=3) / weights.sum(dim=3, keepdim=True).clamp_min(1e-6)
+        local_delta = (local_center - coords).clamp(-radius, radius)
+        local_max = vals.max(dim=3).values.unsqueeze(-1)
+        local_mean = vals.mean(dim=3, keepdim=True)
+        return torch.cat([point_info, local_delta, local_max, local_mean], dim=-1)
+
+    def forward(
+        self,
+        polylines: Tensor,
+        point_tokens: Tensor,
+        curve_tokens: Tensor,
+        features: Sequence[Tensor],
+        centerline_logits: Optional[Tensor],
+    ) -> Tensor:
+        iters = int(self.cfg.centerline_graph_refine_iters)
+        if iters <= 0 or float(self.cfg.centerline_graph_refine_strength) <= 0.0:
+            return polylines
+
+        pts = polylines.clamp(0.0, 1.0)
+        tokens = point_tokens
+        step_scale = float(self.cfg.centerline_graph_refine_step)
+        strength = float(self.cfg.centerline_graph_refine_strength)
+        for _ in range(iters):
+            tangent = polyline_tangents(pts)
+            sampled = self.sampler(features, pts, tangent)
+            center_info = self._centerline_features(pts, centerline_logits).to(dtype=pts.dtype)
+            tokens = tokens + sampled + self.coord_proj(pts) + self.center_proj(center_info)
+            tokens = self.mixer(tokens + curve_tokens.unsqueeze(2))
+            learned_delta = torch.tanh(self.delta_head(tokens)) * step_scale
+            local_delta = center_info[..., 3:5]
+            local_gate = torch.sigmoid(self.gate_head(tokens)) * center_info[..., 5:6].clamp(0.0, 1.0)
+            pts = (pts + strength * (learned_delta + local_gate * local_delta)).clamp(0.0, 1.0)
+        return pts
+
+
+class ChamferDetailRefiner(nn.Module):
+    """Fine local refinement aimed at reducing Chamfer distance.
+
+    The graph refiner moves points using a square centerline window.  This
+    second no-op-initialized stage adds anisotropic probes along the current
+    tangent and normal directions, which gives endpoints and high-curvature
+    segments a sharper local signal without changing query identity.
+    """
+
+    def __init__(self, cfg: PolyStrokeGraphV2Config):
+        super().__init__()
+        self.cfg = cfg
+        d = cfg.decoder_dim
+        self.sampler = MultiScaleCurveDeformableSampler(d, num_scales=4, offsets=cfg.sample_offsets)
+        self.coord_proj = nn.Sequential(nn.Linear(2, d), nn.GELU(), nn.Linear(d, d))
+        self.detail_proj = nn.Sequential(nn.Linear(15, d), nn.GELU(), nn.Linear(d, d))
+        self.mixer = PointSequenceMixer(d, ff_mult=cfg.point_ff_mult, dropout=cfg.dropout)
+        self.delta_head = nn.Sequential(
+            nn.LayerNorm(d),
+            nn.Linear(d, d // 2),
+            nn.GELU(),
+            nn.Linear(d // 2, 2),
+        )
+        self.gate_head = nn.Sequential(
+            nn.LayerNorm(d),
+            nn.Linear(d, d // 2),
+            nn.GELU(),
+            nn.Linear(d // 2, 1),
+        )
+        nn.init.zeros_(self.delta_head[-1].weight)
+        nn.init.zeros_(self.delta_head[-1].bias)
+        nn.init.zeros_(self.gate_head[-1].weight)
+        nn.init.constant_(self.gate_head[-1].bias, -6.0)
+
+    @staticmethod
+    def _sample_center(center: Tensor, coords: Tensor) -> Tensor:
+        b, q, k, _ = coords.shape
+        grid = coords.mul(2.0).sub(1.0).view(b, q * k, 1, 2)
+        vals = F.grid_sample(center, grid, mode="bilinear", padding_mode="border", align_corners=True)
+        return vals.view(b, q, k, 1)
+
+    @staticmethod
+    def _line_features(center: Tensor, coords: Tensor, direction: Tensor, radius: float, grid_size: int) -> Tuple[Tensor, Tensor, Tensor]:
+        b, q, k, _ = coords.shape
+        offsets = torch.linspace(-float(radius), float(radius), int(grid_size), device=coords.device, dtype=coords.dtype)
+        cand = (coords.unsqueeze(3) + offsets.view(1, 1, 1, -1, 1) * direction.unsqueeze(3)).clamp(0.0, 1.0)
+        n = cand.shape[3]
+        sample_grid = cand.mul(2.0).sub(1.0).reshape(b, q * k, n, 2)
+        vals = F.grid_sample(center, sample_grid, mode="bilinear", padding_mode="border", align_corners=True).reshape(b, q, k, n)
+        weights = vals.clamp_min(1e-6)
+        local = (cand * weights.unsqueeze(-1)).sum(dim=3) / weights.sum(dim=3, keepdim=True).clamp_min(1e-6)
+        return local - coords, vals.max(dim=3).values.unsqueeze(-1), vals.mean(dim=3, keepdim=True)
+
+    def _detail_features(self, coords: Tensor, tangent: Tensor, centerline_logits: Optional[Tensor]) -> Tuple[Tensor, Tensor]:
+        b, q, k, _ = coords.shape
+        if centerline_logits is None:
+            z = coords.new_zeros((b, q, k, 15))
+            return z, coords.new_zeros((b, q, k, 2))
+
+        center = torch.sigmoid(centerline_logits.float())
+        if bool(self.cfg.centerline_chamfer_refine_detach):
+            center = center.detach()
+        center = center.to(dtype=coords.dtype)
+        gx = F.pad(center[..., :, 2:] - center[..., :, :-2], (1, 1, 0, 0)) * 0.5
+        gy = F.pad(center[..., 2:, :] - center[..., :-2, :], (0, 0, 1, 1)) * 0.5
+        point_info = CenterlineGraphRefiner._sample_maps(torch.cat([center, gx, gy], dim=1), coords)
+
+        radius = float(self.cfg.centerline_chamfer_refine_radius)
+        grid_size = int(self.cfg.centerline_chamfer_refine_grid)
+        if grid_size % 2 == 0:
+            grid_size += 1
+        if radius <= 0.0 or grid_size <= 1:
+            z2 = coords.new_zeros((b, q, k, 2))
+            z1 = coords.new_zeros((b, q, k, 1))
+            detail = torch.cat([point_info, z2, z1, z1, z2, z1, z1, z2, z1, z1], dim=-1)
+            return detail, z2
+
+        offsets_1d = torch.linspace(-radius, radius, grid_size, device=coords.device, dtype=coords.dtype)
+        oy, ox = torch.meshgrid(offsets_1d, offsets_1d, indexing="ij")
+        offsets = torch.stack([ox.reshape(-1), oy.reshape(-1)], dim=-1).view(1, 1, 1, grid_size * grid_size, 2)
+        candidates = (coords.unsqueeze(3) + offsets).clamp(0.0, 1.0)
+        n = candidates.shape[3]
+        sample_grid = candidates.mul(2.0).sub(1.0).reshape(b, q * k, n, 2)
+        vals = F.grid_sample(center, sample_grid, mode="bilinear", padding_mode="border", align_corners=True).reshape(b, q, k, n)
+        weights = vals.clamp_min(1e-6)
+        local_center = (candidates * weights.unsqueeze(-1)).sum(dim=3) / weights.sum(dim=3, keepdim=True).clamp_min(1e-6)
+        square_delta = (local_center - coords).clamp(-radius, radius)
+        square_max = vals.max(dim=3).values.unsqueeze(-1)
+        square_mean = vals.mean(dim=3, keepdim=True)
+
+        tangent = F.normalize(tangent, dim=-1, eps=1e-6)
+        normal = torch.stack([-tangent[..., 1], tangent[..., 0]], dim=-1)
+        normal_delta, normal_max, normal_mean = self._line_features(center, coords, normal, radius, grid_size)
+        tangent_delta, tangent_max, tangent_mean = self._line_features(center, coords, tangent, radius, grid_size)
+        detail = torch.cat([
+            point_info,
+            square_delta, square_max, square_mean,
+            normal_delta.clamp(-radius, radius), normal_max, normal_mean,
+            tangent_delta.clamp(-radius, radius), tangent_max, tangent_mean,
+        ], dim=-1)
+        center_delta = (0.55 * square_delta + 0.30 * normal_delta + 0.15 * tangent_delta).clamp(-radius, radius)
+        return detail, center_delta
+
+    def forward(
+        self,
+        polylines: Tensor,
+        point_tokens: Tensor,
+        curve_tokens: Tensor,
+        features: Sequence[Tensor],
+        centerline_logits: Optional[Tensor],
+    ) -> Tensor:
+        iters = int(self.cfg.centerline_chamfer_refine_iters)
+        if iters <= 0 or float(self.cfg.centerline_chamfer_refine_strength) <= 0.0:
+            return polylines
+        pts = polylines.clamp(0.0, 1.0)
+        tokens = point_tokens
+        step_scale = float(self.cfg.centerline_chamfer_refine_step)
+        strength = float(self.cfg.centerline_chamfer_refine_strength)
+        k = pts.shape[2]
+        t = torch.linspace(0.0, 1.0, k, device=pts.device, dtype=pts.dtype).view(1, 1, k, 1)
+        endpoint_boost = 1.0 + float(self.cfg.centerline_chamfer_refine_endpoint_boost) * torch.exp(-torch.minimum(t, 1.0 - t) / 0.08)
+        for _ in range(iters):
+            tangent = polyline_tangents(pts)
+            sampled = self.sampler(features, pts, tangent)
+            detail, center_delta = self._detail_features(pts, tangent, centerline_logits)
+            tokens = tokens + sampled + self.coord_proj(pts) + self.detail_proj(detail.to(dtype=pts.dtype))
+            tokens = self.mixer(tokens + curve_tokens.unsqueeze(2))
+            learned_delta = torch.tanh(self.delta_head(tokens)) * step_scale
+            gate = torch.sigmoid(self.gate_head(tokens))
+            delta = endpoint_boost * (learned_delta + gate * center_delta)
+            pts = (pts + strength * delta).clamp(0.0, 1.0)
+        return pts
+
+
+class EndpointRefiner(nn.Module):
+    """Endpoint-aware local correction for ordered curve trajectories.
+
+    Chamfer can improve the middle of a curve while leaving the first and last
+    control points biased.  This head predicts start/end offsets directly and
+    diffuses them only into a short endpoint band, so the model can fix true
+    digitization endpoints without bending the whole trajectory.
+    """
+
+    def __init__(self, cfg: PolyStrokeGraphV2Config):
+        super().__init__()
+        self.cfg = cfg
+        d = cfg.decoder_dim
+        self.sampler = MultiScaleCurveDeformableSampler(d, num_scales=4, offsets=cfg.sample_offsets)
+        self.coord_proj = nn.Sequential(nn.Linear(2, d), nn.GELU(), nn.Linear(d, d))
+        self.center_proj = nn.Sequential(nn.Linear(4, d), nn.GELU(), nn.Linear(d, d))
+        self.mix = nn.Sequential(
+            nn.LayerNorm(d),
+            nn.Linear(d, d),
+            nn.GELU(),
+            nn.Linear(d, d),
+        )
+        self.delta_head = nn.Sequential(
+            nn.LayerNorm(d),
+            nn.Linear(d, d // 2),
+            nn.GELU(),
+            nn.Linear(d // 2, 2),
+        )
+        self.gate_head = nn.Sequential(
+            nn.LayerNorm(d),
+            nn.Linear(d, d // 2),
+            nn.GELU(),
+            nn.Linear(d // 2, 1),
+        )
+        nn.init.zeros_(self.mix[-1].weight)
+        nn.init.zeros_(self.mix[-1].bias)
+        nn.init.zeros_(self.delta_head[-1].weight)
+        nn.init.zeros_(self.delta_head[-1].bias)
+        nn.init.zeros_(self.gate_head[-1].weight)
+        nn.init.constant_(self.gate_head[-1].bias, -8.0)
+
+    @staticmethod
+    def _endpoint_indices(k: int, device: torch.device) -> Tensor:
+        return torch.tensor([0, max(k - 1, 0)], dtype=torch.long, device=device)
+
+    def _centerline_endpoint_features(self, coords: Tensor, centerline_logits: Optional[Tensor]) -> Tuple[Tensor, Tensor]:
+        b, q, e, _ = coords.shape
+        if centerline_logits is None:
+            return coords.new_zeros((b, q, e, 4)), coords.new_zeros((b, q, e, 2))
+
+        center = torch.sigmoid(centerline_logits.float())
+        if bool(self.cfg.endpoint_refine_detach):
+            center = center.detach()
+        center = center.to(dtype=coords.dtype)
+        point_prob = CenterlineGraphRefiner._sample_maps(center, coords)
+
+        radius = float(self.cfg.endpoint_refine_radius)
+        grid_size = int(self.cfg.endpoint_refine_grid)
+        if grid_size % 2 == 0:
+            grid_size += 1
+        if radius <= 0.0 or grid_size <= 1:
+            z2 = coords.new_zeros((b, q, e, 2))
+            return torch.cat([point_prob, z2, point_prob], dim=-1), z2
+
+        offsets_1d = torch.linspace(-radius, radius, grid_size, device=coords.device, dtype=coords.dtype)
+        oy, ox = torch.meshgrid(offsets_1d, offsets_1d, indexing="ij")
+        offsets = torch.stack([ox.reshape(-1), oy.reshape(-1)], dim=-1).view(1, 1, 1, grid_size * grid_size, 2)
+        candidates = (coords.unsqueeze(3) + offsets).clamp(0.0, 1.0)
+        n = candidates.shape[3]
+        sample_grid = candidates.mul(2.0).sub(1.0).reshape(b, q * e, n, 2)
+        vals = F.grid_sample(center, sample_grid, mode="bilinear", padding_mode="border", align_corners=True).reshape(b, q, e, n)
+        weights = vals.clamp_min(1e-6)
+        local_center = (candidates * weights.unsqueeze(-1)).sum(dim=3) / weights.sum(dim=3, keepdim=True).clamp_min(1e-6)
+        center_delta = (local_center - coords).clamp(-radius, radius)
+        local_max = vals.max(dim=3).values.unsqueeze(-1)
+        return torch.cat([point_prob, center_delta, local_max], dim=-1), center_delta
+
+    def forward(
+        self,
+        polylines: Tensor,
+        point_tokens: Tensor,
+        curve_tokens: Tensor,
+        features: Sequence[Tensor],
+        centerline_logits: Optional[Tensor],
+    ) -> Tensor:
+        iters = int(self.cfg.endpoint_refine_iters)
+        if iters <= 0 or float(self.cfg.endpoint_refine_strength) <= 0.0:
+            return polylines
+        pts = polylines.clamp(0.0, 1.0)
+        k = pts.shape[2]
+        ep_idx = self._endpoint_indices(k, pts.device)
+        ep_tokens = point_tokens.index_select(2, ep_idx)
+        step_scale = float(self.cfg.endpoint_refine_step)
+        strength = float(self.cfg.endpoint_refine_strength)
+        spread = max(float(self.cfg.endpoint_refine_spread), 1e-4)
+        t = torch.linspace(0.0, 1.0, k, device=pts.device, dtype=pts.dtype).view(1, 1, k, 1)
+        start_w = torch.exp(-t / spread)
+        end_w = torch.exp(-(1.0 - t) / spread)
+
+        for _ in range(iters):
+            tangent = polyline_tangents(pts).index_select(2, ep_idx)
+            endpoints = pts.index_select(2, ep_idx)
+            sampled = self.sampler(features, endpoints, tangent)
+            center_feat, center_delta = self._centerline_endpoint_features(endpoints, centerline_logits)
+            tokens = (
+                ep_tokens
+                + curve_tokens.unsqueeze(2)
+                + sampled
+                + self.coord_proj(endpoints)
+                + self.center_proj(center_feat.to(dtype=pts.dtype))
+            )
+            tokens = tokens + self.mix(tokens)
+            learned_delta = torch.tanh(self.delta_head(tokens)) * step_scale
+            gate = torch.sigmoid(self.gate_head(tokens))
+            ep_delta = strength * (learned_delta + gate * center_delta)
+            move = start_w * ep_delta[:, :, 0:1, :] + end_w * ep_delta[:, :, 1:2, :]
+            pts = (pts + move).clamp(0.0, 1.0)
+        return pts
+
+
+class LearnedDeformablePointSampler(nn.Module):
+    """Deformable-DETR style learned local sampler for trajectory points."""
+
+    def __init__(self, d_model: int, num_scales: int, num_points: int, radius: float):
+        super().__init__()
+        self.num_scales = int(num_scales)
+        self.num_points = max(1, int(num_points))
+        self.radius = float(radius)
+        n = self.num_scales * self.num_points
+        self.offset_head = nn.Sequential(nn.LayerNorm(d_model), nn.Linear(d_model, d_model), nn.GELU(), nn.Linear(d_model, n * 2))
+        self.weight_head = nn.Sequential(nn.LayerNorm(d_model), nn.Linear(d_model, d_model), nn.GELU(), nn.Linear(d_model, n))
+        self.out_proj = nn.Sequential(nn.LayerNorm(d_model), nn.Linear(d_model, d_model))
+        nn.init.zeros_(self.offset_head[-1].weight)
+        nn.init.zeros_(self.offset_head[-1].bias)
+        nn.init.zeros_(self.weight_head[-1].weight)
+        nn.init.zeros_(self.weight_head[-1].bias)
+        nn.init.zeros_(self.out_proj[-1].weight)
+        nn.init.zeros_(self.out_proj[-1].bias)
+
+    def forward(self, features: Sequence[Tensor], coords: Tensor, point_tokens: Tensor) -> Tensor:
+        b, q, k, d = point_tokens.shape
+        feats = list(features)[: self.num_scales]
+        if len(feats) < self.num_scales:
+            feats = feats + [features[-1]] * (self.num_scales - len(feats))
+        n = self.num_scales * self.num_points
+        offsets = torch.tanh(self.offset_head(point_tokens)).view(b, q, k, self.num_scales, self.num_points, 2)
+        offsets = offsets * float(self.radius)
+        weights = self.weight_head(point_tokens).view(b, q, k, n).softmax(dim=-1)
+
+        sampled_scales: List[Tensor] = []
+        for si, feat in enumerate(feats):
+            pos = (coords.unsqueeze(3) + offsets[:, :, :, si]).clamp(0.0, 1.0)
+            grid = pos.mul(2.0).sub(1.0).reshape(b, q * k * self.num_points, 1, 2)
+            vals = F.grid_sample(feat, grid, mode="bilinear", padding_mode="border", align_corners=True)
+            vals = vals.squeeze(-1).transpose(1, 2).reshape(b, q, k, self.num_points, d)
+            sampled_scales.append(vals)
+        sampled = torch.stack(sampled_scales, dim=3).reshape(b, q, k, n, d)
+        fused = (sampled * weights.unsqueeze(-1)).sum(dim=3)
+        return self.out_proj(fused)
+
+
+class DeformableTrajectoryRefinerLayer(nn.Module):
+    def __init__(self, cfg: PolyStrokeGraphV2Config):
+        super().__init__()
+        d = cfg.decoder_dim
+        self.sampler = LearnedDeformablePointSampler(
+            d,
+            num_scales=4,
+            num_points=int(cfg.deformable_traj_refine_points),
+            radius=float(cfg.deformable_traj_refine_radius),
+        )
+        self.coord_proj = nn.Sequential(nn.Linear(2, d), nn.GELU(), nn.Linear(d, d))
+        self.map_proj = nn.Sequential(nn.Linear(4, d), nn.GELU(), nn.Linear(d, d))
+        self.start_token = nn.Parameter(torch.randn(d) * 0.02)
+        self.end_token = nn.Parameter(torch.randn(d) * 0.02)
+        self.norm_attn = nn.LayerNorm(d)
+        self.attn = nn.MultiheadAttention(d, cfg.decoder_heads, dropout=cfg.dropout, batch_first=True)
+        self.norm_ffn = nn.LayerNorm(d)
+        self.ffn = nn.Sequential(
+            nn.Linear(d, cfg.point_ff_mult * d),
+            nn.GELU(),
+            nn.Dropout(cfg.dropout),
+            nn.Linear(cfg.point_ff_mult * d, d),
+        )
+        self.delta_head = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, d // 2), nn.GELU(), nn.Linear(d // 2, 2))
+        self.gate_head = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, d // 2), nn.GELU(), nn.Linear(d // 2, 1))
+        nn.init.zeros_(self.ffn[-1].weight)
+        nn.init.zeros_(self.ffn[-1].bias)
+        delta_init_std = max(0.0, float(getattr(cfg, "deformable_traj_refine_delta_init_std", 0.0)))
+        if delta_init_std > 0.0:
+            nn.init.normal_(self.delta_head[-1].weight, mean=0.0, std=delta_init_std)
+        else:
+            nn.init.zeros_(self.delta_head[-1].weight)
+        nn.init.zeros_(self.delta_head[-1].bias)
+        nn.init.zeros_(self.gate_head[-1].weight)
+        nn.init.constant_(self.gate_head[-1].bias, float(getattr(cfg, "deformable_traj_refine_gate_init", -5.0)))
+
+    @staticmethod
+    def _point_map_features(coords: Tensor, centerline_logits: Optional[Tensor], edge_logits: Optional[Tensor]) -> Tensor:
+        b, q, k, _ = coords.shape
+        maps: List[Tensor] = []
+        if centerline_logits is not None:
+            center = torch.sigmoid(centerline_logits.float()).to(dtype=coords.dtype)
+            gx = F.pad(center[..., :, 2:] - center[..., :, :-2], (1, 1, 0, 0)) * 0.5
+            gy = F.pad(center[..., 2:, :] - center[..., :-2, :], (0, 0, 1, 1)) * 0.5
+            maps.extend([center, gx, gy])
+        if edge_logits is not None:
+            edge = torch.sigmoid(edge_logits.float()).to(dtype=coords.dtype)
+            if centerline_logits is not None and edge.shape[-2:] != centerline_logits.shape[-2:]:
+                edge = F.interpolate(edge, size=centerline_logits.shape[-2:], mode="bilinear", align_corners=False)
+            maps.append(edge)
+        if not maps:
+            return coords.new_zeros((b, q, k, 4))
+        while len(maps) < 4:
+            maps.append(torch.zeros_like(maps[0]))
+        sampled = CenterlineGraphRefiner._sample_maps(torch.cat(maps[:4], dim=1), coords)
+        return sampled.to(dtype=coords.dtype)
+
+    def forward(
+        self,
+        polylines: Tensor,
+        point_tokens: Tensor,
+        curve_tokens: Tensor,
+        features: Sequence[Tensor],
+        centerline_logits: Optional[Tensor],
+        edge_logits: Optional[Tensor],
+        step_scale: float,
+        strength: float,
+    ) -> Tuple[Tensor, Tensor, Tensor]:
+        pts = polylines.clamp(0.0, 1.0)
+        sampled = self.sampler(features, pts, point_tokens)
+        map_info = self._point_map_features(pts, centerline_logits, edge_logits)
+        tokens = point_tokens + curve_tokens.unsqueeze(2) + sampled + self.coord_proj(pts) + self.map_proj(map_info)
+        b, q, k, d = tokens.shape
+        start = tokens[:, :, 0:1] + self.start_token.view(1, 1, 1, d)
+        end = tokens[:, :, -1:] + self.end_token.view(1, 1, 1, d)
+        seq = torch.cat([start, tokens, end], dim=2).reshape(b * q, k + 2, d)
+        attn_in = self.norm_attn(seq)
+        attn_out, _ = self.attn(attn_in, attn_in, attn_in, need_weights=False)
+        seq = seq + attn_out
+        seq = seq + self.ffn(self.norm_ffn(seq))
+        point_out = seq[:, 1:-1].reshape(b, q, k, d)
+        evidence = (map_info[..., 0:1] + 0.50 * map_info[..., 3:4]).clamp(0.0, 1.0)
+        raw_gate = torch.sigmoid(self.gate_head(point_out))
+        min_gate = float(getattr(self.sampler, "_min_gate", 0.0))
+        if min_gate > 0.0:
+            raw_gate = min_gate + (1.0 - min_gate) * raw_gate
+        gate = raw_gate * (0.35 + 0.65 * evidence)
+        delta = torch.tanh(self.delta_head(point_out)) * float(step_scale)
+        move = float(strength) * gate * delta
+        pts = (pts + move).clamp(0.0, 1.0)
+        return pts, point_out, move
+
+
+class DeformableTrajectoryRefiner(nn.Module):
+    """Ordered polyline refiner with learned deformable image sampling."""
+
+    def __init__(self, cfg: PolyStrokeGraphV2Config):
+        super().__init__()
+        self.cfg = cfg
+        self.layers = nn.ModuleList([
+            DeformableTrajectoryRefinerLayer(cfg)
+            for _ in range(max(0, int(cfg.deformable_traj_refine_layers)))
+        ])
+        for layer in self.layers:
+            layer.sampler._min_gate = max(0.0, min(1.0, float(getattr(cfg, "deformable_traj_refine_min_gate", 0.0))))
+
+    def forward(
+        self,
+        polylines: Tensor,
+        point_tokens: Tensor,
+        curve_tokens: Tensor,
+        features: Sequence[Tensor],
+        centerline_logits: Optional[Tensor],
+        edge_logits: Optional[Tensor],
+        return_debug: bool = False,
+    ) -> Tensor | Tuple[Tensor, Dict[str, Tensor]]:
+        if len(self.layers) == 0 or float(self.cfg.deformable_traj_refine_strength) <= 0.0:
+            if return_debug:
+                zero = polylines.new_zeros(())
+                return polylines, {
+                    "debug_deformable_delta_mean": zero,
+                    "debug_deformable_delta_max": zero,
+                    "debug_deformable_delta_px_mean": zero,
+                    "debug_deformable_delta_px_max": zero,
+                }
+            return polylines
+        pts = polylines.clamp(0.0, 1.0)
+        tokens = point_tokens
+        start_pts = pts
+        moves: List[Tensor] = []
+        for layer in self.layers:
+            pts, tokens, move = layer(
+                pts,
+                tokens,
+                curve_tokens,
+                features,
+                centerline_logits,
+                edge_logits,
+                step_scale=float(self.cfg.deformable_traj_refine_step),
+                strength=float(self.cfg.deformable_traj_refine_strength),
+            )
+            moves.append(move)
+        if return_debug:
+            total_delta = (pts - start_pts).detach()
+            norm = total_delta.norm(dim=-1)
+            max_hw = float(self.cfg.render_size) if int(self.cfg.render_size) > 0 else 512.0
+            debug = {
+                "debug_deformable_delta_mean": total_delta.abs().mean(),
+                "debug_deformable_delta_max": total_delta.abs().amax(),
+                "debug_deformable_delta_px_mean": norm.mean() * max_hw,
+                "debug_deformable_delta_px_max": norm.amax() * max_hw,
+            }
+            if moves:
+                last = moves[-1].detach().norm(dim=-1)
+                debug["debug_deformable_last_step_px_mean"] = last.mean() * max_hw
+                debug["debug_deformable_last_step_px_max"] = last.amax() * max_hw
+            return pts, debug
+        return pts
+
+
+class OrderedTrajectoryTransformerLayer(nn.Module):
+    """Sequence-aware point refiner for ordered curve coordinates.
+
+    Deformable sampling tells a point where nearby image evidence is, but v22
+    showed that per-point residuals barely moved the centerline.  This layer
+    explicitly models the polyline as an ordered sequence with start/end tokens,
+    so endpoint localization and whole-trajectory consistency can be optimized
+    inside the network rather than only during evaluation-time tracing.
+    """
+
+    def __init__(self, cfg: PolyStrokeGraphV2Config):
+        super().__init__()
+        d = cfg.decoder_dim
+        self.cfg = cfg
+        self.coord_proj = nn.Sequential(nn.Linear(2, d), nn.GELU(), nn.Linear(d, d))
+        self.map_proj = nn.Sequential(nn.Linear(4, d), nn.GELU(), nn.Linear(d, d))
+        self.order_proj = nn.Sequential(nn.Linear(10, d), nn.GELU(), nn.Linear(d, d))
+        self.start_token = nn.Parameter(torch.randn(d) * 0.02)
+        self.end_token = nn.Parameter(torch.randn(d) * 0.02)
+        self.norm_attn = nn.LayerNorm(d)
+        self.attn = nn.MultiheadAttention(d, cfg.decoder_heads, dropout=cfg.dropout, batch_first=True)
+        self.norm_ffn = nn.LayerNorm(d)
+        self.ffn = nn.Sequential(
+            nn.Linear(d, cfg.point_ff_mult * d),
+            nn.GELU(),
+            nn.Dropout(cfg.dropout),
+            nn.Linear(cfg.point_ff_mult * d, d),
+        )
+        self.delta_head = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, d // 2), nn.GELU(), nn.Linear(d // 2, 2))
+        self.gate_head = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, d // 2), nn.GELU(), nn.Linear(d // 2, 1))
+        nn.init.zeros_(self.ffn[-1].weight)
+        nn.init.zeros_(self.ffn[-1].bias)
+        delta_init_std = max(0.0, float(getattr(cfg, "ordered_traj_refine_delta_init_std", 0.0005)))
+        if delta_init_std > 0.0:
+            nn.init.normal_(self.delta_head[-1].weight, mean=0.0, std=delta_init_std)
+        else:
+            nn.init.zeros_(self.delta_head[-1].weight)
+        nn.init.zeros_(self.delta_head[-1].bias)
+        nn.init.zeros_(self.gate_head[-1].weight)
+        nn.init.constant_(self.gate_head[-1].bias, float(getattr(cfg, "ordered_traj_refine_gate_init", -2.0)))
+
+    @staticmethod
+    def _order_features(t: Tensor) -> Tensor:
+        centered = t - 0.5
+        start_w = torch.exp(-((t / 0.08) ** 2))
+        end_w = torch.exp(-(((1.0 - t) / 0.08) ** 2))
+        return torch.cat([
+            t,
+            1.0 - t,
+            centered,
+            centered.abs(),
+            torch.sin(math.pi * t),
+            torch.cos(math.pi * t),
+            torch.sin(2.0 * math.pi * t),
+            torch.cos(2.0 * math.pi * t),
+            start_w,
+            end_w,
+        ], dim=-1)
+
+    @staticmethod
+    def _endpoint_weight(k: int, device: torch.device, dtype: torch.dtype) -> Tensor:
+        t = torch.linspace(0.0, 1.0, k, device=device, dtype=dtype).view(1, 1, k, 1)
+        w = torch.exp(-((t / 0.08) ** 2)) + torch.exp(-(((1.0 - t) / 0.08) ** 2))
+        return w.clamp(0.0, 1.0)
+
+    @staticmethod
+    def _local_attention_mask(n: int, window: int, device: torch.device) -> Optional[Tensor]:
+        if int(window) <= 0:
+            return None
+        idx = torch.arange(n, device=device)
+        mask = (idx[:, None] - idx[None, :]).abs() > int(window)
+        mask[0, :] = False
+        mask[-1, :] = False
+        mask[:, 0] = False
+        mask[:, -1] = False
+        return mask
+
+    def forward(
+        self,
+        polylines: Tensor,
+        point_tokens: Tensor,
+        curve_tokens: Tensor,
+        centerline_logits: Optional[Tensor],
+        edge_logits: Optional[Tensor],
+        step_scale: float,
+        strength: float,
+        min_gate: float,
+        endpoint_boost: float,
+    ) -> Tuple[Tensor, Tensor, Tensor]:
+        pts = polylines.clamp(0.0, 1.0)
+        map_info = DeformableTrajectoryRefinerLayer._point_map_features(pts, centerline_logits, edge_logits)
+        b, q, k, d = point_tokens.shape
+        t = torch.linspace(0.0, 1.0, k, device=pts.device, dtype=pts.dtype).view(1, 1, k, 1)
+        order = self.order_proj(self._order_features(t))
+        tokens = point_tokens + curve_tokens.unsqueeze(2) + self.coord_proj(pts) + self.map_proj(map_info) + order
+        start = tokens[:, :, 0:1] + self.start_token.view(1, 1, 1, d)
+        end = tokens[:, :, -1:] + self.end_token.view(1, 1, 1, d)
+        seq = torch.cat([start, tokens, end], dim=2).reshape(b * q, k + 2, d)
+        attn_in = self.norm_attn(seq)
+        mask = self._local_attention_mask(k + 2, int(getattr(self.cfg, "ordered_traj_refine_local_window", 0)), pts.device)
+        attn_out, _ = self.attn(attn_in, attn_in, attn_in, attn_mask=mask, need_weights=False)
+        seq = seq + attn_out
+        seq = seq + self.ffn(self.norm_ffn(seq))
+        point_out = seq[:, 1:-1].reshape(b, q, k, d)
+
+        evidence = (map_info[..., 0:1] + 0.50 * map_info[..., 3:4]).clamp(0.0, 1.0)
+        gate = torch.sigmoid(self.gate_head(point_out))
+        if float(min_gate) > 0.0:
+            gate = float(min_gate) + (1.0 - float(min_gate)) * gate
+        gate = gate * (0.30 + 0.70 * evidence)
+        endpoint_scale = 1.0 + float(endpoint_boost) * self._endpoint_weight(k, pts.device, pts.dtype)
+        delta = torch.tanh(self.delta_head(point_out)) * float(step_scale)
+        move = float(strength) * gate * endpoint_scale * delta
+        pts = (pts + move).clamp(0.0, 1.0)
+        return pts, point_out, move
+
+
+class OrderedTrajectoryTransformerRefiner(nn.Module):
+    """Learned ordered-point Transformer residual refiner."""
+
+    def __init__(self, cfg: PolyStrokeGraphV2Config):
+        super().__init__()
+        self.cfg = cfg
+        self.layers = nn.ModuleList([
+            OrderedTrajectoryTransformerLayer(cfg)
+            for _ in range(max(0, int(cfg.ordered_traj_refine_layers)))
+        ])
+
+    def forward(
+        self,
+        polylines: Tensor,
+        point_tokens: Tensor,
+        curve_tokens: Tensor,
+        centerline_logits: Optional[Tensor],
+        edge_logits: Optional[Tensor],
+        return_debug: bool = False,
+    ) -> Tensor | Tuple[Tensor, Dict[str, Tensor]]:
+        if len(self.layers) == 0 or float(self.cfg.ordered_traj_refine_strength) <= 0.0:
+            if return_debug:
+                zero = polylines.new_zeros(())
+                return polylines, {
+                    "debug_ordered_delta_px_mean": zero,
+                    "debug_ordered_delta_px_max": zero,
+                    "debug_ordered_endpoint_delta_px_mean": zero,
+                }
+            return polylines
+
+        pts = polylines.clamp(0.0, 1.0)
+        tokens = point_tokens
+        start_pts = pts
+        moves: List[Tensor] = []
+        min_gate = max(0.0, min(1.0, float(getattr(self.cfg, "ordered_traj_refine_min_gate", 0.05))))
+        endpoint_boost = max(0.0, float(getattr(self.cfg, "ordered_traj_refine_endpoint_boost", 1.5)))
+        for layer in self.layers:
+            pts, tokens, move = layer(
+                pts,
+                tokens,
+                curve_tokens,
+                centerline_logits,
+                edge_logits,
+                step_scale=float(self.cfg.ordered_traj_refine_step),
+                strength=float(self.cfg.ordered_traj_refine_strength),
+                min_gate=min_gate,
+                endpoint_boost=endpoint_boost,
+            )
+            moves.append(move)
+
+        if return_debug:
+            total_delta = (pts - start_pts).detach()
+            norm = total_delta.norm(dim=-1)
+            max_hw = float(self.cfg.render_size) if int(self.cfg.render_size) > 0 else 512.0
+            endpoint_norm = torch.stack([norm[..., 0], norm[..., -1]], dim=-1)
+            debug = {
+                "debug_ordered_delta_mean": total_delta.abs().mean(),
+                "debug_ordered_delta_max": total_delta.abs().amax(),
+                "debug_ordered_delta_px_mean": norm.mean() * max_hw,
+                "debug_ordered_delta_px_max": norm.amax() * max_hw,
+                "debug_ordered_endpoint_delta_px_mean": endpoint_norm.mean() * max_hw,
+            }
+            if moves:
+                last = moves[-1].detach().norm(dim=-1)
+                debug["debug_ordered_last_step_px_mean"] = last.mean() * max_hw
+                debug["debug_ordered_last_step_px_max"] = last.amax() * max_hw
+            return pts, debug
+        return pts
+
+
+class QueryOwnershipHead(nn.Module):
+    """Predict which dense centerline evidence belongs to each curve query."""
+
+    def __init__(self, d_model: int, dropout: float = 0.0):
+        super().__init__()
+        self.image_proj = nn.Sequential(
+            ConvGNAct(d_model, d_model, 3, 1, 1),
+            ResidualConvBlock(d_model, dropout),
+        )
+        self.center_proj = nn.Sequential(ConvGNAct(1, d_model, 3, 1, 1), ResidualConvBlock(d_model, dropout))
+        self.query_proj = nn.Sequential(nn.LayerNorm(d_model), nn.Linear(d_model, d_model))
+        self.bias = nn.Linear(d_model, 1)
+
+    def forward(self, fused: Tensor, query_feats: Tensor, centerline_logits: Optional[Tensor]) -> Tensor:
+        feat = self.image_proj(fused)
+        if centerline_logits is not None:
+            guide = F.interpolate(centerline_logits.float(), size=fused.shape[-2:], mode="bilinear", align_corners=False)
+            feat = feat + self.center_proj(guide.to(dtype=fused.dtype))
+        query = self.query_proj(query_feats)
+        logits = torch.einsum("bqd,bdhw->bqhw", query, feat) / math.sqrt(max(query.shape[-1], 1))
+        logits = logits + self.bias(query).view(query.shape[0], query.shape[1], 1, 1)
+        return logits
+
+
 class StrokeStateHead(nn.Module):
     """1D stroke-state decoder over ordered point tokens."""
 
@@ -750,6 +1703,11 @@ class CurvePointDecoderV2(nn.Module):
             CurvePointDecoderLayerV2(d, cfg.decoder_heads, cfg.point_ff_mult, cfg.dropout, num_scales=4, offsets=cfg.sample_offsets)
             for _ in range(cfg.decoder_layers)
         ])
+        self.graph_refiner = CenterlineGraphRefiner(cfg)
+        self.chamfer_refiner = ChamferDetailRefiner(cfg)
+        self.deformable_traj_refiner = DeformableTrajectoryRefiner(cfg)
+        self.ordered_traj_refiner = OrderedTrajectoryTransformerRefiner(cfg)
+        self.endpoint_refiner = EndpointRefiner(cfg)
 
         self.class_head = nn.Linear(d, 2)
         nn.init.zeros_(self.class_head.bias)
@@ -887,7 +1845,13 @@ class CurvePointDecoderV2(nn.Module):
         curve = self.query_base.weight.unsqueeze(0).expand(b, q, d) + self.content_proj(content) + self.anchor_proj(anchors)
         return curve, anchors
 
-    def forward(self, fused: Tensor, pyramid: Sequence[Tensor], centerline_logits: Optional[Tensor] = None) -> Dict[str, Tensor]:
+    def forward(
+        self,
+        fused: Tensor,
+        pyramid: Sequence[Tensor],
+        centerline_logits: Optional[Tensor] = None,
+        edge_logits: Optional[Tensor] = None,
+    ) -> Dict[str, Tensor]:
         b, d, _h, _w = fused.shape
         q, k = self.cfg.num_queries, self.cfg.num_points
         curve, anchors = self._init_queries(fused, centerline_logits=centerline_logits)
@@ -918,9 +1882,54 @@ class CurvePointDecoderV2(nn.Module):
         pred_poly = base_poly + xy_residual
         pred_poly = pred_poly.clamp(0.0, 1.0)
         raw_poly = pred_poly
+        deformable_debug: Dict[str, Tensor] = {}
+        ordered_debug: Dict[str, Tensor] = {}
+        if int(self.cfg.centerline_graph_refine_iters) > 0:
+            pred_poly = self.graph_refiner(
+                pred_poly,
+                point,
+                curve,
+                pyramid,
+                centerline_logits=centerline_logits,
+            )
+        if int(self.cfg.centerline_chamfer_refine_iters) > 0:
+            pred_poly = self.chamfer_refiner(
+                pred_poly,
+                point,
+                curve,
+                pyramid,
+                centerline_logits=centerline_logits,
+            )
+        if int(self.cfg.deformable_traj_refine_layers) > 0:
+            pred_poly, deformable_debug = self.deformable_traj_refiner(
+                pred_poly,
+                point,
+                curve,
+                pyramid,
+                centerline_logits=centerline_logits,
+                edge_logits=edge_logits,
+                return_debug=True,
+            )
+        if int(self.cfg.ordered_traj_refine_layers) > 0:
+            pred_poly, ordered_debug = self.ordered_traj_refiner(
+                pred_poly,
+                point,
+                curve,
+                centerline_logits=centerline_logits,
+                edge_logits=edge_logits,
+                return_debug=True,
+            )
+        if int(self.cfg.endpoint_refine_iters) > 0:
+            pred_poly = self.endpoint_refiner(
+                pred_poly,
+                point,
+                curve,
+                pyramid,
+                centerline_logits=centerline_logits,
+            )
         if centerline_logits is not None and float(self.cfg.centerline_snap_strength) > 0.0:
             pred_poly = self._snap_to_centerline(
-                raw_poly,
+                pred_poly,
                 centerline_logits,
                 strength=float(self.cfg.centerline_snap_strength),
                 radius=float(self.cfg.centerline_snap_radius),
@@ -952,6 +1961,8 @@ class CurvePointDecoderV2(nn.Module):
             "pred_ref_points": anchors,
             "query_feats": curve,
         }
+        out.update(deformable_debug)
+        out.update(ordered_debug)
         out.update(self.junction_head(curve, fused))
         return out
 
@@ -1002,30 +2013,55 @@ class PolyStrokeGraphNetV2(nn.Module):
         self.decoder = CurvePointDecoderV2(cfg)
         d = cfg.decoder_dim
         self.centerline_head = CenterlineRefineHead(d, cfg.dropout)
+        self.endpoint_head = nn.Sequential(ConvGNAct(d, d, 3, 1, 1), nn.Conv2d(d, 1, 1))
         self.curve_head = nn.Sequential(ConvGNAct(d, d, 3, 1, 1), nn.Conv2d(d, 1, 1))
         self.direction_head = nn.Sequential(ConvGNAct(d, d, 3, 1, 1), nn.Conv2d(d, 2, 1))
         self.crossing_head = nn.Sequential(ConvGNAct(d, d, 3, 1, 1), nn.Conv2d(d, 1, 1))
+        self.legend_head = nn.Sequential(ConvGNAct(d, d, 3, 1, 1), nn.Conv2d(d, 1, 1))
         self.boundary_head = nn.Sequential(ConvGNAct(d, d, 3, 1, 1), nn.Conv2d(d, 1, 1))
+        self.query_ownership_head = QueryOwnershipHead(d, cfg.dropout) if cfg.enable_query_ownership else None
         self.rasterizer = SoftPolylineRasterizer(cfg.render_sigma_px, cfg.render_query_chunk, cfg.render_segment_chunk)
 
     def forward(self, images: Tensor) -> Dict[str, Tensor]:
         out_hw = images.shape[-2:]
-        fused, pyramid = self.encoder(images)
+        fused, pyramid, edge_logits_h2 = self.encoder(images)
         centerline_logits = self.centerline_head(fused, pyramid[0], out_hw)
-        out = self.decoder(fused, pyramid, centerline_logits=centerline_logits)
-        render_hw = (min(self.cfg.render_size, out_hw[0]), min(self.cfg.render_size, out_hw[1]))
-        vis_prob = torch.sigmoid(out["pred_visibility_logits"])
-        geo_low = self.rasterizer(out["pred_polylines"], None, render_hw)
-        vis_low = self.rasterizer(out["pred_polylines"], vis_prob, render_hw)
-        out["rendered_geo_low"] = geo_low
-        out["rendered_visible_low"] = vis_low
-        geo_logits_low = _safe_logit(geo_low) + float(self.cfg.mask_logit_bias)
-        out["pred_masks"] = F.interpolate(geo_logits_low, size=out_hw, mode="bilinear", align_corners=False) if self.cfg.output_full_masks else geo_logits_low
+        edge_logits = F.interpolate(edge_logits_h2, size=out_hw, mode="bilinear", align_corners=False) if edge_logits_h2 is not None else None
+        if bool(getattr(self.cfg, "dense_only", False)):
+            b = int(images.shape[0])
+            q = int(self.cfg.num_queries)
+            k = int(self.cfg.num_points)
+            out = {
+                # Keep a lightweight compatibility tensor so the existing
+                # criterion/evaluator can infer polyline_points without running
+                # the query decoder, trajectory refiners, or soft rasterizer.
+                "pred_polylines": centerline_logits.new_zeros((b, q, k, 2)),
+            }
+        else:
+            out = self.decoder(fused, pyramid, centerline_logits=centerline_logits, edge_logits=edge_logits)
+            render_hw = (min(self.cfg.render_size, out_hw[0]), min(self.cfg.render_size, out_hw[1]))
+            vis_prob = torch.sigmoid(out["pred_visibility_logits"])
+            geo_low = self.rasterizer(out["pred_polylines"], None, render_hw)
+            vis_low = self.rasterizer(out["pred_polylines"], vis_prob, render_hw)
+            out["rendered_geo_low"] = geo_low
+            out["rendered_visible_low"] = vis_low
+            geo_logits_low = _safe_logit(geo_low) + float(self.cfg.mask_logit_bias)
+            out["pred_masks"] = F.interpolate(geo_logits_low, size=out_hw, mode="bilinear", align_corners=False) if self.cfg.output_full_masks else geo_logits_low
         out["centerline_logits"] = centerline_logits
+        out["endpoint_logits"] = F.interpolate(self.endpoint_head(fused), size=out_hw, mode="bilinear", align_corners=False)
         out["curve_logits"] = F.interpolate(self.curve_head(fused), size=out_hw, mode="bilinear", align_corners=False)
         out["direction_logits"] = F.interpolate(self.direction_head(fused), size=out_hw, mode="bilinear", align_corners=False)
         out["crossing_logits"] = F.interpolate(self.crossing_head(fused), size=out_hw, mode="bilinear", align_corners=False)
+        out["legend_logits"] = F.interpolate(self.legend_head(fused), size=out_hw, mode="bilinear", align_corners=False)
         out["boundary_logits"] = F.interpolate(self.boundary_head(fused), size=out_hw, mode="bilinear", align_corners=False)
+        if edge_logits is not None:
+            out["edge_logits"] = edge_logits
+        if self.query_ownership_head is not None and not bool(getattr(self.cfg, "dense_only", False)):
+            out["query_ownership_logits"] = self.query_ownership_head(
+                fused,
+                out["query_feats"],
+                centerline_logits=centerline_logits,
+            )
         return out
 
 
@@ -1076,7 +2112,7 @@ def _pairwise_endpoint_cost(pred: Tensor, target: Tensor) -> Tensor:
     return torch.minimum(direct, rev)
 
 
-def _polyline_chamfer_loss(pred: Tensor, target: Tensor, max_points: int = 64) -> Tensor:
+def _polyline_chamfer_loss(pred: Tensor, target: Tensor, max_points: int = 192) -> Tensor:
     if pred.numel() == 0:
         return pred.sum() * 0.0
     if pred.shape[1] > max_points:
@@ -1085,6 +2121,17 @@ def _polyline_chamfer_loss(pred: Tensor, target: Tensor, max_points: int = 64) -
         target = target[:, idx]
     dist = torch.cdist(pred.float(), target.float(), p=2)
     return 0.5 * (dist.min(dim=1).values.mean() + dist.min(dim=2).values.mean())
+
+
+def _endpoint_band_loss(pred: Tensor, target: Tensor, beta: float = 0.02, spread: float = 0.080) -> Tensor:
+    if pred.numel() == 0:
+        return pred.sum() * 0.0
+    k = int(pred.shape[1])
+    t = torch.linspace(0.0, 1.0, k, device=pred.device, dtype=pred.dtype).view(1, k)
+    weights = torch.exp(-torch.minimum(t, 1.0 - t) / max(float(spread), 1e-4))
+    weights = weights / weights.mean().clamp_min(1e-6)
+    loss = F.smooth_l1_loss(pred, target, beta=beta, reduction="none").mean(dim=-1)
+    return (loss * weights).mean()
 
 
 def _dice_loss_prob(prob: Tensor, target: Tensor, eps: float = 1e-6) -> Tensor:
@@ -1181,59 +2228,117 @@ class PolyStrokeGraphCriterionV2(nn.Module):
     def _quality_loss(self, outputs: Dict[str, Tensor], targets: Dict[str, Tensor], indices: List[Tuple[Tensor, Tensor]], zero: Tensor) -> Tensor:
         """Train pred_quality as a ranking score for extracted trajectories.
 
-        Matched queries get a soft target based on normalized polyline error;
-        unmatched queries get 0.  This makes inference score = cls * quality
-        meaningful for duplicate suppression and count sanity.
+        Every query gets a soft target from its nearest GT trajectory.  Earlier
+        versions assigned 0 to unmatched queries, but v24 showed that useful
+        oracle queries often were not the Hungarian positives; training quality
+        only on matched queries taught the selector to ignore those candidates.
         """
         if "pred_quality" not in outputs:
             return zero
         qlog = outputs["pred_quality"]
-        qtar = torch.zeros_like(qlog)
-        pred = outputs["pred_polylines"]
-        gt = targets["gt_polylines_norm"]
-        for b, (src, tgt) in enumerate(indices):
-            if src.numel() == 0:
-                continue
-            p = pred[b, src]
-            g = gt[b, tgt]
-            direct = (p - g).abs().mean(dim=(1, 2))
-            rev = (p - g.flip(1)).abs().mean(dim=(1, 2))
-            err = torch.minimum(direct, rev).detach()
-            # Use a gentle target.  With exp(-25*err), almost every early
-            # positive query receives a near-zero quality label, so inference
-            # suppresses curves before geometry has a chance to improve.
-            qtar[b, src] = torch.exp(-8.0 * err).clamp(0.05, 1.0).to(dtype=qtar.dtype)
-        return F.binary_cross_entropy_with_logits(qlog, qtar)
+        qtar, _cost, _ep = self._query_quality_targets(outputs, targets, zero)
+        if qtar.numel() == 0:
+            return zero
+        return F.binary_cross_entropy_with_logits(qlog, qtar.detach())
 
-    def _score_rank_loss(self, outputs: Dict[str, Tensor], indices: List[Tuple[Tensor, Tensor]], zero: Tensor) -> Tensor:
+    def _query_quality_targets(self, outputs: Dict[str, Tensor], targets: Dict[str, Tensor], zero: Tensor) -> Tuple[Tensor, Tensor, Tensor]:
+        pred = outputs["pred_polylines"]
+        gt_all = targets["gt_polylines_norm"]
+        valid = targets.get("gt_polyline_valid", targets.get("instance_valid"))
+        if valid is None:
+            valid = (gt_all.abs().sum(dim=(2, 3)) > 0).float()
+        valid = valid.to(pred.device) > 0.5
+        qtar = torch.zeros(pred.shape[:2], dtype=pred.dtype, device=pred.device)
+        best_cost = torch.full_like(qtar, 1.0)
+        best_endpoint = torch.full_like(qtar, 1.0)
+        for b in range(pred.shape[0]):
+            gt = gt_all[b, valid[b]]
+            if gt.numel() == 0:
+                continue
+            geom = _pairwise_polyline_cost(pred[b], gt)
+            endpoint = _pairwise_endpoint_cost(pred[b], gt)
+            cost = 0.65 * geom + 0.35 * endpoint
+            best_cost_b, _best_idx = cost.min(dim=1)
+            best_endpoint_b = endpoint.min(dim=1).values
+            best_cost[b] = best_cost_b.to(dtype=best_cost.dtype)
+            best_endpoint[b] = best_endpoint_b.to(dtype=best_endpoint.dtype)
+            # Endpoint error is the dominant failure mode, so fold it into the
+            # target.  The floor keeps near-miss candidates rankable instead of
+            # collapsing all quality labels to zero.
+            target = torch.exp(-9.0 * best_cost_b - 3.0 * best_endpoint_b).clamp(0.0, 1.0)
+            qtar[b] = torch.where(target > 0.03, target, torch.zeros_like(target)).to(dtype=qtar.dtype)
+        return qtar, best_cost, best_endpoint
+
+    def _score_rank_loss(self, outputs: Dict[str, Tensor], targets: Dict[str, Tensor], indices: List[Tuple[Tensor, Tensor]], zero: Tensor) -> Tensor:
         """Pairwise ranking loss for true curve queries versus hard negatives.
 
-        Fixed thresholds were the weak point in the local diagnosis: useful
-        trajectories were often present but not ranked cleanly.  This loss
-        trains the same score used at inference (class logit plus quality logit)
-        to put matched queries above unmatched queries.
+        Train the same score used at inference to rank geometry-good queries
+        above geometry-bad ones.  Positives are selected from the soft quality
+        targets over all queries, not only the Hungarian matches.
         """
         logits = outputs["pred_logits"]
         score = logits[..., 1] - logits[..., 0]
         if "pred_quality" in outputs:
             score = score + outputs["pred_quality"]
+        qtar, _cost, _ep = self._query_quality_targets(outputs, targets, zero)
         losses: List[Tensor] = []
-        for b, (src, _tgt) in enumerate(indices):
-            if src.numel() == 0 or src.numel() >= score.shape[1]:
+        if qtar is not None:
+            qtar = qtar.detach()
+        for b in range(score.shape[0]):
+            if qtar is None:
                 continue
-            pos = score[b, src]
-            neg_mask = torch.ones(score.shape[1], dtype=torch.bool, device=score.device)
-            neg_mask[src] = False
-            neg = score[b, neg_mask]
-            if neg.numel() == 0:
+            target = qtar[b]
+            if int(target.numel()) < 2:
                 continue
-            hard_k = min(int(neg.numel()), max(4, int(src.numel()) * 3))
-            hard_neg = torch.topk(neg, k=hard_k).values
-            margin = 1.0
-            losses.append(F.softplus(margin - (pos[:, None] - hard_neg[None, :])).mean())
+            pos_k = max(1, min(6, int((target > 0.08).sum().item())))
+            pos_idx = torch.topk(target, k=pos_k).indices
+            neg_mask = torch.ones_like(target, dtype=torch.bool)
+            neg_mask[pos_idx] = False
+            neg_idx_all = torch.where(neg_mask)[0]
+            if neg_idx_all.numel() == 0:
+                continue
+            neg_scores = score[b, neg_idx_all]
+            hard_k = min(int(neg_idx_all.numel()), max(4, pos_k * 3))
+            hard_local = torch.topk(neg_scores, k=hard_k).indices
+            neg_idx = neg_idx_all[hard_local]
+            pos_score = score[b, pos_idx]
+            neg_score = score[b, neg_idx]
+            gap = (target[pos_idx][:, None] - target[neg_idx][None, :]).clamp_min(0.05)
+            margin = 0.40 + 1.50 * gap
+            losses.append((F.softplus(margin - (pos_score[:, None] - neg_score[None, :])) * gap).mean())
         if not losses:
             return zero
         return torch.stack(losses).mean()
+
+    def _query_coverage_losses(self, outputs: Dict[str, Tensor], targets: Dict[str, Tensor], zero: Tensor) -> Tuple[Tensor, Tensor]:
+        pred = outputs["pred_polylines"]
+        gt_all = targets["gt_polylines_norm"]
+        valid = targets.get("gt_polyline_valid", targets.get("instance_valid"))
+        if valid is None:
+            valid = (gt_all.abs().sum(dim=(2, 3)) > 0).float()
+        valid = valid.to(pred.device) > 0.5
+        cov_losses: List[Tensor] = []
+        ep_losses: List[Tensor] = []
+        tau = 0.035
+        for b in range(pred.shape[0]):
+            gt = gt_all[b, valid[b]]
+            if gt.numel() == 0:
+                continue
+            p = pred[b]
+            direct_geom = (p[:, None] - gt[None]).abs().mean(dim=(-1, -2))
+            rev_gt = gt.flip(1)
+            rev_geom = (p[:, None] - rev_gt[None]).abs().mean(dim=(-1, -2))
+            geom = torch.minimum(direct_geom, rev_geom)
+            direct_ep = (p[:, None, [0, -1]] - gt[None, :, [0, -1]]).abs().mean(dim=(-1, -2))
+            rev_ep = (p[:, None, [0, -1]] - rev_gt[None, :, [0, -1]]).abs().mean(dim=(-1, -2))
+            endpoint = torch.minimum(direct_ep, rev_ep)
+            soft_geom = (-float(tau) * torch.logsumexp(-geom / float(tau), dim=0)).clamp_min(0.0)
+            soft_ep = (-float(tau) * torch.logsumexp(-endpoint / float(tau), dim=0)).clamp_min(0.0)
+            cov_losses.append(soft_geom.mean())
+            ep_losses.append(soft_ep.mean())
+        if not cov_losses:
+            return zero, zero
+        return torch.stack(cov_losses).mean(), torch.stack(ep_losses).mean()
 
     def _count_loss(self, outputs: Dict[str, Tensor], targets: Dict[str, Tensor], zero: Tensor) -> Tensor:
         """Calibrate the number of active curve queries.
@@ -1332,6 +2437,60 @@ class PolyStrokeGraphCriterionV2(nn.Module):
             return zero
         return torch.stack(losses).mean()
 
+    def _ownership_losses(
+        self,
+        outputs: Dict[str, Tensor],
+        targets: Dict[str, Tensor],
+        indices: List[Tuple[Tensor, Tensor]],
+        zero: Tensor,
+    ) -> Tuple[Tensor, Tensor]:
+        if "query_ownership_logits" not in outputs or "instance_masks" not in targets:
+            return zero, zero
+        logits = outputs["query_ownership_logits"].float()
+        inst = targets["instance_masks"].float()
+        if inst.dim() != 4 or inst.shape[0] != logits.shape[0]:
+            return zero, zero
+        bsz, num_inst = inst.shape[:2]
+        h, w = logits.shape[-2:]
+        inst_low = F.interpolate(
+            inst.reshape(bsz * num_inst, 1, inst.shape[-2], inst.shape[-1]),
+            size=(h, w),
+            mode="bilinear",
+            align_corners=False,
+        ).reshape(bsz, num_inst, h, w).clamp(0.0, 1.0)
+        inst_low = (inst_low > 0.05).float()
+
+        target_q = torch.zeros_like(logits)
+        for b, (src, tgt) in enumerate(indices):
+            if src.numel() == 0:
+                continue
+            keep = tgt < num_inst
+            if bool(keep.any()):
+                target_q[b, src[keep]] = inst_low[b, tgt[keep]]
+
+        pos = target_q.sum()
+        if float(pos.detach().cpu()) <= 0.0:
+            return F.binary_cross_entropy_with_logits(logits, target_q), zero
+        neg = target_q.numel() - pos
+        pos_weight = (neg / pos.clamp_min(1.0)).clamp(1.0, 80.0).detach()
+        bce = F.binary_cross_entropy_with_logits(logits, target_q, pos_weight=pos_weight)
+
+        prob = torch.sigmoid(logits)
+        flat_target = target_q.flatten(2)
+        flat_prob = prob.flatten(2)
+        active = flat_target.sum(dim=-1) > 0.0
+        if bool(active.any()):
+            p = flat_prob[active]
+            t = flat_target[active]
+            inter = (p * t).sum(dim=-1)
+            dice = 1.0 - (2.0 * inter + 1.0) / (p.sum(dim=-1) + t.sum(dim=-1) + 1.0)
+            ownership = bce + dice.mean()
+            skeleton_recall = -(torch.log(p.clamp_min(1e-4)) * t).sum() / t.sum().clamp_min(1.0)
+        else:
+            ownership = bce
+            skeleton_recall = zero
+        return ownership, skeleton_recall
+
     def _collect_matched(self, tensor: Tensor, indices: List[Tuple[Tensor, Tensor]], target_tensor: Optional[Tensor] = None) -> Tuple[Tensor, Optional[Tensor], List[Tuple[int, Tensor, Tensor]]]:
         preds: List[Tensor] = []
         tgts: List[Tensor] = []
@@ -1378,9 +2537,11 @@ class PolyStrokeGraphCriterionV2(nn.Module):
         query_loss_active = any(
             float(getattr(self.weights, name, 0.0)) != 0.0
             for name in (
-                "cls", "quality", "geom", "endpoint", "chamfer", "tangent", "uncertainty",
+                "cls", "quality", "geom", "endpoint", "endpoint_band", "chamfer", "tangent", "uncertainty",
                 "visible", "stroke_state", "render_geo", "render_visible", "smooth", "mode",
-                "score_rank", "instance_sep", "centerline_pull", "junction_pair", "junction_membership", "style",
+                "score_rank", "instance_sep", "centerline_pull", "query_coverage", "endpoint_coverage",
+                "ownership", "ownership_skeleton",
+                "junction_pair", "junction_membership", "style",
             )
         )
         if query_loss_active:
@@ -1403,7 +2564,7 @@ class PolyStrokeGraphCriterionV2(nn.Module):
             if float(self.weights.count) != 0.0 else zero
         )
         losses["score_rank"] = (
-            self._score_rank_loss(outputs, indices, zero)
+            self._score_rank_loss(outputs, targets, indices, zero)
             if float(getattr(self.weights, "score_rank", 0.0)) != 0.0 else zero
         )
         losses["instance_sep"] = (
@@ -1414,11 +2575,27 @@ class PolyStrokeGraphCriterionV2(nn.Module):
             self._centerline_pull_loss(outputs, indices, zero)
             if float(getattr(self.weights, "centerline_pull", 0.0)) != 0.0 else zero
         )
+        if (
+            float(getattr(self.weights, "query_coverage", 0.0)) != 0.0
+            or float(getattr(self.weights, "endpoint_coverage", 0.0)) != 0.0
+        ):
+            losses["query_coverage"], losses["endpoint_coverage"] = self._query_coverage_losses(outputs, targets, zero)
+        else:
+            losses["query_coverage"] = zero
+            losses["endpoint_coverage"] = zero
+        if (
+            float(getattr(self.weights, "ownership", 0.0)) != 0.0
+            or float(getattr(self.weights, "ownership_skeleton", 0.0)) != 0.0
+        ):
+            losses["ownership"], losses["ownership_skeleton"] = self._ownership_losses(outputs, targets, indices, zero)
+        else:
+            losses["ownership"] = zero
+            losses["ownership_skeleton"] = zero
 
         pred_poly, tgt_poly, _meta = self._collect_matched(outputs["pred_polylines"], indices, targets["gt_polylines_norm"])
         if pred_poly.numel() == 0 or tgt_poly is None:
             for key in (
-                "geom", "endpoint", "chamfer", "tangent", "uncertainty", "visible", "stroke_state",
+                "geom", "endpoint", "endpoint_band", "chamfer", "tangent", "uncertainty", "visible", "stroke_state",
                 "render_geo", "render_visible", "smooth", "mode",
             ):
                 losses[key] = zero
@@ -1436,8 +2613,12 @@ class PolyStrokeGraphCriterionV2(nn.Module):
                 F.smooth_l1_loss(pred_poly[:, [0, -1]], tgt_best[:, [0, -1]], beta=0.02)
                 if float(self.weights.endpoint) != 0.0 else zero
             )
+            losses["endpoint_band"] = (
+                _endpoint_band_loss(pred_poly, tgt_best, beta=0.02, spread=float(self.cfg.endpoint_refine_spread))
+                if float(getattr(self.weights, "endpoint_band", 0.0)) != 0.0 else zero
+            )
             losses["chamfer"] = (
-                _polyline_chamfer_loss(pred_poly, tgt_best)
+                _polyline_chamfer_loss(pred_poly, tgt_best, max_points=min(192, int(pred_poly.shape[1])))
                 if float(self.weights.chamfer) != 0.0 else zero
             )
 
@@ -1529,6 +2710,14 @@ class PolyStrokeGraphCriterionV2(nn.Module):
             self._dense_centerline_loss(outputs, targets, zero)
             if float(self.weights.dense_centerline) != 0.0 else zero
         )
+        losses["dense_endpoint"] = (
+            self._dense_endpoint_loss(outputs, targets, zero)
+            if float(getattr(self.weights, "dense_endpoint", 0.0)) != 0.0 else zero
+        )
+        losses["line_edge"] = (
+            self._line_edge_loss(outputs, targets, zero)
+            if float(getattr(self.weights, "line_edge", 0.0)) != 0.0 else zero
+        )
         losses["dense_curve"] = (
             self._dense_curve_loss(outputs, targets, zero)
             if float(self.weights.dense_curve) != 0.0 else zero
@@ -1540,6 +2729,14 @@ class PolyStrokeGraphCriterionV2(nn.Module):
         losses["dense_crossing"] = (
             self._dense_crossing_loss(outputs, targets, zero)
             if float(self.weights.dense_crossing) != 0.0 else zero
+        )
+        losses["dense_legend"] = (
+            self._dense_legend_loss(outputs, targets, zero)
+            if float(getattr(self.weights, "dense_legend", 0.0)) != 0.0 else zero
+        )
+        losses["legend_suppress"] = (
+            self._legend_suppress_loss(outputs, targets, zero)
+            if float(getattr(self.weights, "legend_suppress", 0.0)) != 0.0 else zero
         )
         losses["junction_pair"] = (
             self._junction_pair_loss(outputs, targets, indices, zero)
@@ -1567,9 +2764,14 @@ class PolyStrokeGraphCriterionV2(nn.Module):
             "score_rank": getattr(self.weights, "score_rank", 0.0),
             "instance_sep": getattr(self.weights, "instance_sep", 0.0),
             "centerline_pull": getattr(self.weights, "centerline_pull", 0.0),
+            "query_coverage": getattr(self.weights, "query_coverage", 0.0),
+            "endpoint_coverage": getattr(self.weights, "endpoint_coverage", 0.0),
+            "ownership": getattr(self.weights, "ownership", 0.0),
+            "ownership_skeleton": getattr(self.weights, "ownership_skeleton", 0.0),
             "mode": self.weights.mode,
             "geom": self.weights.geom,
             "endpoint": self.weights.endpoint,
+            "endpoint_band": getattr(self.weights, "endpoint_band", 0.0),
             "chamfer": self.weights.chamfer,
             "tangent": self.weights.tangent,
             "uncertainty": self.weights.uncertainty,
@@ -1578,9 +2780,13 @@ class PolyStrokeGraphCriterionV2(nn.Module):
             "render_geo": self.weights.render_geo,
             "render_visible": self.weights.render_visible,
             "dense_centerline": self.weights.dense_centerline,
+            "dense_endpoint": getattr(self.weights, "dense_endpoint", 0.0),
+            "line_edge": getattr(self.weights, "line_edge", 0.0),
             "dense_curve": self.weights.dense_curve,
             "direction": self.weights.direction,
             "dense_crossing": self.weights.dense_crossing,
+            "dense_legend": getattr(self.weights, "dense_legend", 0.0),
+            "legend_suppress": getattr(self.weights, "legend_suppress", 0.0),
             "junction_pair": self.weights.junction_pair,
             "junction_point": self.weights.junction_point,
             "junction_membership": self.weights.junction_membership,
@@ -1632,6 +2838,102 @@ class PolyStrokeGraphCriterionV2(nn.Module):
         fn = ((1.0 - prob) * soft).sum(dim=dims)
         tversky = 1.0 - (intersection + eps) / (intersection + 0.35 * fp + 0.65 * fn + eps)
         return bce + dice.mean() + 0.5 * tversky.mean()
+
+    def _line_edge_loss(self, outputs: Dict[str, Tensor], targets: Dict[str, Tensor], zero: Tensor) -> Tensor:
+        if "edge_logits" not in outputs:
+            return zero
+        proxy = dict(outputs)
+        proxy["centerline_logits"] = outputs["edge_logits"]
+        return self._dense_centerline_loss(proxy, targets, zero)
+
+    def _endpoint_targets_from_polylines(
+        self,
+        targets: Dict[str, Tensor],
+        logits: Tensor,
+    ) -> Tuple[Tensor, Tensor]:
+        bsz, _c, height, width = logits.shape
+        hard = logits.new_zeros((bsz, 1, height, width))
+        soft = logits.new_zeros((bsz, 1, height, width))
+        polys = targets.get("gt_polylines_norm")
+        if polys is None or polys.dim() != 4 or polys.shape[-1] < 2:
+            return hard, soft
+        polys = polys.detach().float().clamp(0.0, 1.0)
+        valid = targets.get("gt_polyline_valid", targets.get("instance_valid"))
+        if valid is None:
+            valid = polys.abs().sum(dim=(2, 3)) > 0
+        valid = valid.detach().to(device=logits.device).bool()
+
+        hard_radius = max(1, int(round(min(height, width) * 0.0025)))
+        soft_radius = max(3, int(round(min(height, width) * 0.0080)))
+        sigma = max(1.2, float(soft_radius) * 0.42)
+        for b in range(min(bsz, polys.shape[0])):
+            for n in range(polys.shape[1]):
+                if n >= valid.shape[1] or not bool(valid[b, n]):
+                    continue
+                for point_idx in (0, -1):
+                    p = polys[b, n, point_idx]
+                    x = int(torch.round(p[0] * float(max(width - 1, 1))).item())
+                    y = int(torch.round(p[1] * float(max(height - 1, 1))).item())
+                    x = max(0, min(width - 1, x))
+                    y = max(0, min(height - 1, y))
+                    y0, y1 = max(0, y - soft_radius), min(height, y + soft_radius + 1)
+                    x0, x1 = max(0, x - soft_radius), min(width, x + soft_radius + 1)
+                    yy = torch.arange(y0, y1, device=logits.device, dtype=logits.dtype).view(-1, 1)
+                    xx = torch.arange(x0, x1, device=logits.device, dtype=logits.dtype).view(1, -1)
+                    dist2 = (yy - float(y)).pow(2) + (xx - float(x)).pow(2)
+                    hard_patch = (dist2 <= float(hard_radius * hard_radius)).to(dtype=logits.dtype)
+                    soft_patch = torch.exp(-dist2 / (2.0 * sigma * sigma))
+                    soft_patch = torch.where(
+                        dist2 <= float(soft_radius * soft_radius),
+                        soft_patch,
+                        torch.zeros_like(soft_patch),
+                    )
+                    hard[b, 0, y0:y1, x0:x1] = torch.maximum(hard[b, 0, y0:y1, x0:x1], hard_patch)
+                    soft[b, 0, y0:y1, x0:x1] = torch.maximum(soft[b, 0, y0:y1, x0:x1], soft_patch)
+        return hard, soft
+
+    def _dense_endpoint_loss(self, outputs: Dict[str, Tensor], targets: Dict[str, Tensor], zero: Tensor) -> Tensor:
+        if "endpoint_logits" not in outputs:
+            return zero
+        logits = outputs["endpoint_logits"].float()
+        if "endpoint_mask" in targets:
+            hard = targets["endpoint_mask"].float()
+            soft = targets.get("endpoint_soft_mask", hard).float()
+        else:
+            hard, soft = self._endpoint_targets_from_polylines(targets, logits)
+        if hard.dim() == 3:
+            hard = hard.unsqueeze(1)
+        if soft.dim() == 3:
+            soft = soft.unsqueeze(1)
+        if hard.shape[-2:] != logits.shape[-2:]:
+            hard = F.interpolate(hard, size=logits.shape[-2:], mode="nearest")
+        if soft.shape[-2:] != logits.shape[-2:]:
+            soft = F.interpolate(soft, size=logits.shape[-2:], mode="bilinear", align_corners=False)
+        hard = (hard > 0.5).float()
+        soft = soft.clamp(0.0, 1.0)
+        if float(hard.sum().detach().cpu()) <= 0.0 and "gt_polylines_norm" in targets:
+            hard, soft = self._endpoint_targets_from_polylines(targets, logits)
+            hard = (hard > 0.5).float()
+            soft = soft.clamp(0.0, 1.0)
+        if float(hard.sum().detach().cpu()) <= 0.0:
+            return zero
+
+        dims = (1, 2, 3)
+        pos = hard.sum(dim=dims, keepdim=True)
+        total = hard[0:1].numel()
+        pos_weight = ((float(total) - pos) / pos.clamp_min(1.0)).clamp(1.0, 80.0)
+        pixel_weight = 1.0 + (pos_weight - 1.0) * soft
+        bce = F.binary_cross_entropy_with_logits(logits, soft, reduction="none")
+        bce = (bce * pixel_weight).sum() / pixel_weight.sum().clamp_min(1.0)
+
+        prob = torch.sigmoid(logits)
+        eps = 1e-6
+        intersection = (prob * soft).sum(dim=dims)
+        dice = 1.0 - (2.0 * intersection + eps) / (prob.sum(dim=dims) + soft.sum(dim=dims) + eps)
+        fp = (prob * (1.0 - soft)).sum(dim=dims)
+        fn = ((1.0 - prob) * soft).sum(dim=dims)
+        tversky = 1.0 - (intersection + eps) / (intersection + 0.25 * fp + 0.75 * fn + eps)
+        return bce + dice.mean() + 0.75 * tversky.mean()
 
     def _dense_curve_loss(self, outputs: Dict[str, Tensor], targets: Dict[str, Tensor], zero: Tensor) -> Tensor:
         if "curve_logits" not in outputs:
@@ -1692,6 +2994,62 @@ class PolyStrokeGraphCriterionV2(nn.Module):
         neg = (1.0 - gt).sum().clamp_min(1.0)
         pos_weight = (neg / pos).clamp(1.0, 20.0).detach()
         return F.binary_cross_entropy_with_logits(logits, gt, pos_weight=pos_weight)
+
+    def _dense_legend_loss(self, outputs: Dict[str, Tensor], targets: Dict[str, Tensor], zero: Tensor) -> Tensor:
+        if "legend_logits" not in outputs or "legend_mask" not in targets:
+            return zero
+        logits = outputs["legend_logits"].float()
+        hard = targets["legend_mask"].float()
+        soft = targets.get("legend_soft_mask", hard).float()
+        if hard.dim() == 3:
+            hard = hard.unsqueeze(1)
+        if soft.dim() == 3:
+            soft = soft.unsqueeze(1)
+        if hard.shape[-2:] != logits.shape[-2:]:
+            hard = F.interpolate(hard, size=logits.shape[-2:], mode="nearest")
+        if soft.shape[-2:] != logits.shape[-2:]:
+            soft = F.interpolate(soft, size=logits.shape[-2:], mode="bilinear", align_corners=False)
+        hard = (hard > 0.5).float()
+        soft = soft.clamp(0.0, 1.0)
+        pos = hard.sum()
+        if float(pos.detach().cpu()) <= 0.0:
+            return 0.25 * F.binary_cross_entropy_with_logits(logits, torch.zeros_like(logits))
+        neg = (1.0 - hard).sum().clamp_min(1.0)
+        pos_weight = (neg / pos.clamp_min(1.0)).clamp(1.0, 40.0).detach()
+        pixel_weight = 1.0 + (pos_weight - 1.0) * soft
+        bce = F.binary_cross_entropy_with_logits(logits, soft, reduction="none")
+        bce = (bce * pixel_weight).mean()
+        prob = torch.sigmoid(logits)
+        inter = (prob * soft).flatten(1).sum(dim=1)
+        denom = prob.flatten(1).sum(dim=1) + soft.flatten(1).sum(dim=1)
+        dice = 1.0 - (2.0 * inter + 1.0) / (denom + 1.0)
+        return bce + dice.mean()
+
+    def _legend_suppress_loss(self, outputs: Dict[str, Tensor], targets: Dict[str, Tensor], zero: Tensor) -> Tensor:
+        if "legend_soft_mask" in targets:
+            legend = targets["legend_soft_mask"].float()
+        elif "legend_mask" in targets:
+            legend = targets["legend_mask"].float()
+        else:
+            return zero
+        if legend.dim() == 3:
+            legend = legend.unsqueeze(1)
+        terms: List[Tensor] = []
+        for key in ("centerline_logits", "endpoint_logits", "crossing_logits"):
+            if key not in outputs:
+                continue
+            logits = outputs[key].float()
+            weight = legend
+            if weight.shape[-2:] != logits.shape[-2:]:
+                weight = F.interpolate(weight, size=logits.shape[-2:], mode="bilinear", align_corners=False)
+            weight = weight.clamp(0.0, 1.0)
+            denom = weight.sum().clamp_min(1.0)
+            if float(denom.detach().cpu()) <= 1.0:
+                continue
+            target = torch.zeros_like(logits)
+            bce = F.binary_cross_entropy_with_logits(logits, target, reduction="none")
+            terms.append((bce * weight).sum() / denom)
+        return torch.stack(terms).mean() if terms else zero
 
     def _junction_pair_loss(self, outputs: Dict[str, Tensor], targets: Dict[str, Tensor], indices: List[Tuple[Tensor, Tensor]], zero: Tensor) -> Tensor:
         if "gt_pair_rel" not in targets or "junction_pair_logits" not in outputs:

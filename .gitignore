@@ -36,13 +36,23 @@ logs/
 *.pt
 *.pth
 *.ckpt
+*.out
+*.err
 
 # Generated evaluation / visualization outputs
 accuracy_vis*/
+diagnostics*/
 dataset_debug.png
 *_pred.jpg
 *_pred.png
 *.csv
+*.jsonl
+*.zip
+
+# Local reports and office artifacts
+*.docx
+*.pptx
+*.pdf
 
 # Local packaging workspaces
 github_upload_package/

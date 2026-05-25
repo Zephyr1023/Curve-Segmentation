@@ -287,6 +287,7 @@ def _rasterize_polylines(
     H, W = canvas_h, canvas_w
     curve_mask     = np.zeros((H, W), dtype=np.float32)
     centerline     = np.zeros((H, W), dtype=np.float32)
+    endpoint_mask  = np.zeros((H, W), dtype=np.float32)
     instance_ids   = np.zeros((H, W), dtype=np.int64)
     overlap_count  = np.zeros((H, W), dtype=np.uint8)     # 计数重叠
 
@@ -311,6 +312,11 @@ def _rasterize_polylines(
         inst_mask_cl = np.zeros((H, W), dtype=np.uint8)
         cv2.polylines(inst_mask_cl, [pts_int], False, 1, thickness=1)
         centerline = np.clip(centerline + inst_mask_cl.astype(np.float32), 0, 1)
+        endpoint_radius = max(1, int(round(float(stroke_w) * 0.50)))
+        for ep in (pts_int[0], pts_int[-1]):
+            ex = int(np.clip(ep[0], 0, W - 1))
+            ey = int(np.clip(ep[1], 0, H - 1))
+            cv2.circle(endpoint_mask, (ex, ey), endpoint_radius, 1.0, thickness=-1)
         # instance_ids: 后绘制的实例覆盖前者（对于不重叠区域保留各自 ID）
         instance_ids[inst_mask_cl > 0] = inst_id
 
@@ -373,6 +379,7 @@ def _rasterize_polylines(
     return {
         "curve_mask":       curve_mask,
         "centerline_mask":  centerline,
+        "endpoint_mask":    np.clip(endpoint_mask, 0, 1).astype(np.float32),
         "instance_ids":     instance_ids,
         "instance_masks":   (
             np.stack(per_curve_fat_mask, axis=0).astype(np.float32)
@@ -480,7 +487,7 @@ def _resize_mask_stack(mask_stack: np.ndarray, size_hw: Tuple[int, int]) -> np.n
 def _soft_centerline_heatmap(
     centerline_mask: np.ndarray,
     sigma: float = 1.0,
-    radius: float = 3.0,
+    radius: float = 1.5,
 ) -> np.ndarray:
     """Convert a hard 1px centerline mask into a soft distance heatmap.
 
@@ -664,7 +671,9 @@ class SyncTransform:
                 ], additional_targets={
                     "curve_mask":       "mask",
                     "centerline_mask":  "mask",
+                    "endpoint_mask":    "mask",
                     "crossing_mask":    "mask",
+                    "legend_mask":      "mask",
                     "grid_mask":        "mask",
                     "instance_ids":     "mask",   # NEAREST interpolation for integer labels
                     "layering_target":  "mask",   # NEAREST interpolation for integer labels
@@ -706,7 +715,9 @@ class SyncTransform:
             "image":           image,
             "curve_mask":      targets["curve_mask"],
             "centerline_mask": targets["centerline_mask"],
+            "endpoint_mask":   targets["endpoint_mask"],
             "crossing_mask":   targets["crossing_mask"],
+            "legend_mask":     targets.get("legend_mask", np.zeros_like(targets["centerline_mask"], dtype=np.float32)),
             "grid_mask":       targets["grid_mask"],
             "instance_ids":    ids_original.astype(np.int32),
             "layering_target": layer_original,
@@ -719,7 +730,9 @@ class SyncTransform:
         targets = dict(targets)  # shallow copy
         targets["curve_mask"]      = aug_out["curve_mask"]
         targets["centerline_mask"] = aug_out["centerline_mask"]
+        targets["endpoint_mask"]   = aug_out["endpoint_mask"]
         targets["crossing_mask"]   = aug_out["crossing_mask"]
+        targets["legend_mask"]     = aug_out["legend_mask"]
         targets["grid_mask"]       = aug_out["grid_mask"]
         targets["instance_ids"]    = aug_out["instance_ids"].astype(np.int64)
         targets["layering_target"] = aug_out["layering_target"]
@@ -801,7 +814,7 @@ class SyncTransform:
             image = cv2.resize(image, (W, H), interpolation=cv2.INTER_LINEAR)
             for k in ("curve_mask", "centerline_mask"):
                 targets[k] = cv2.resize(targets[k], (W, H), interpolation=cv2.INTER_LINEAR)
-            for k in ("crossing_mask", "grid_mask", "boundary_mask"):
+            for k in ("endpoint_mask", "crossing_mask", "legend_mask", "grid_mask", "boundary_mask"):
                 targets[k] = cv2.resize(targets[k], (W, H), interpolation=cv2.INTER_NEAREST)
             targets["instance_ids"] = cv2.resize(
                 targets["instance_ids"].astype(np.float32), (W, H),
@@ -824,8 +837,8 @@ class SyncTransform:
         # Resize image
         image = cv2.resize(image, (W, H), interpolation=cv2.INTER_LINEAR)
 
-        _nearest_keys = {"instance_ids", "layering_target", "crossing_mask",
-                         "boundary_mask", "grid_mask"}
+        _nearest_keys = {"instance_ids", "layering_target", "centerline_mask", "crossing_mask", "legend_mask",
+                         "boundary_mask", "grid_mask", "endpoint_mask"}
         resized = {}
         for k, v in targets.items():
             if k in {"curve_ids", "legend_ids", "gt_polylines"}:
@@ -1000,6 +1013,11 @@ class CurvePolylineDataset(Dataset):
         targets_np["legend_masks"], targets_np["legend_ids"] = _rasterize_annotation_masks(
             legends, orig_h, orig_w, stroke_width=max(1, self.stroke_width)
         )
+        legend_stack = targets_np.get("legend_masks", np.zeros((0, orig_h, orig_w), dtype=np.float32))
+        if legend_stack.ndim == 3 and legend_stack.shape[0] > 0:
+            targets_np["legend_mask"] = np.clip(legend_stack.sum(axis=0), 0.0, 1.0).astype(np.float32)
+        else:
+            targets_np["legend_mask"] = np.zeros((orig_h, orig_w), dtype=np.float32)
         if grids:
             grid_masks, _ = _rasterize_annotation_masks(
                 grids, orig_h, orig_w, stroke_width=max(1, self.stroke_width)
@@ -1026,9 +1044,13 @@ class CurvePolylineDataset(Dataset):
             targets_np["curve_mask"] = cv2.resize(
                 targets_np["curve_mask"], (target_w, target_h), interpolation=cv2.INTER_LINEAR)
             targets_np["centerline_mask"] = cv2.resize(
-                targets_np["centerline_mask"], (target_w, target_h), interpolation=cv2.INTER_LINEAR)
+                targets_np["centerline_mask"], (target_w, target_h), interpolation=cv2.INTER_NEAREST)
+            targets_np["endpoint_mask"] = cv2.resize(
+                targets_np["endpoint_mask"], (target_w, target_h), interpolation=cv2.INTER_NEAREST)
             targets_np["crossing_mask"] = cv2.resize(
                 targets_np["crossing_mask"], (target_w, target_h), interpolation=cv2.INTER_NEAREST)
+            targets_np["legend_mask"] = cv2.resize(
+                targets_np["legend_mask"], (target_w, target_h), interpolation=cv2.INTER_NEAREST)
             targets_np["boundary_mask"] = cv2.resize(
                 targets_np["boundary_mask"], (target_w, target_h), interpolation=cv2.INTER_NEAREST)
             targets_np["grid_mask"] = cv2.resize(
@@ -1084,7 +1106,9 @@ class CurvePolylineDataset(Dataset):
             self.max_instances,
             self.eval_polyline_points,
         )
-        centerline_soft_np = _soft_centerline_heatmap(targets_np["centerline_mask"])
+        centerline_soft_np = _soft_centerline_heatmap(targets_np["centerline_mask"], radius=1.5)
+        endpoint_soft_np = _soft_centerline_heatmap(targets_np["endpoint_mask"], sigma=1.4, radius=4.0)
+        legend_soft_np = _soft_centerline_heatmap(targets_np["legend_mask"], sigma=1.2, radius=3.0)
 
         # ---- 图像 → Tensor  (C, H, W)  float32  [0,1] ----
         image_t = torch.from_numpy(
@@ -1096,6 +1120,8 @@ class CurvePolylineDataset(Dataset):
             "curve_mask":       torch.from_numpy(targets_np["curve_mask"]).float(),
             "centerline_mask":  torch.from_numpy(targets_np["centerline_mask"]).float(),
             "centerline_soft_mask": torch.from_numpy(centerline_soft_np).float(),
+            "endpoint_mask":    torch.from_numpy(targets_np["endpoint_mask"]).float(),
+            "endpoint_soft_mask": torch.from_numpy(endpoint_soft_np).float(),
             "instance_ids":     torch.from_numpy(targets_np["instance_ids"]).long(),
             "instance_masks":   torch.from_numpy(inst_masks_padded).float(),
             "instance_valid":   torch.from_numpy(inst_valid).float(),
@@ -1104,6 +1130,8 @@ class CurvePolylineDataset(Dataset):
             "gt_polyline_valid": torch.from_numpy(gt_polyline_valid).float(),
             "direction_vectors": torch.from_numpy(targets_np["direction_vectors"]).float(),
             "crossing_mask":    torch.from_numpy(targets_np["crossing_mask"]).float(),
+            "legend_mask":      torch.from_numpy(targets_np["legend_mask"]).float(),
+            "legend_soft_mask": torch.from_numpy(legend_soft_np).float(),
             "boundary_mask":    torch.from_numpy(targets_np["boundary_mask"]).float(),
             "layering_target":  torch.from_numpy(targets_np["layering_target"]).float(),
             "grid_mask":        torch.from_numpy(targets_np["grid_mask"]).float(),

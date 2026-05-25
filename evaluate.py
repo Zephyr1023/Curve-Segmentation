@@ -35,6 +35,12 @@ CORE_METRIC_ORDER: Tuple[str, ...] = (
     "centerline_mae_px",
     "centerline_rmse_px",
     "centerline_chamfer_px",
+    "centerline_endpoint_mae_px",
+    "centerline_endpoint_rmse_px",
+    "centerline_start_mae_px",
+    "centerline_end_mae_px",
+    "centerline_endpoint_acc_3px",
+    "centerline_endpoint_acc_5px",
     "centerline_point_acc_2px",
     "centerline_point_acc_3px",
     "centerline_point_acc_5px",
@@ -476,6 +482,11 @@ def compute_centerline_instance_metrics(
     maes: List[float] = []
     rmses: List[float] = []
     chamfers: List[float] = []
+    endpoint_maes: List[float] = []
+    endpoint_rmses: List[float] = []
+    start_errors: List[float] = []
+    end_errors: List[float] = []
+    endpoint_acc: Dict[float, List[float]] = {tol: [] for tol in tolerances}
     point_acc: Dict[float, List[float]] = {tol: [] for tol in tolerances}
     inst_prec: Dict[float, List[float]] = {tol: [] for tol in tolerances}
     inst_rec: Dict[float, List[float]] = {tol: [] for tol in tolerances}
@@ -524,7 +535,12 @@ def compute_centerline_instance_metrics(
                 maes.append(fallback)
                 rmses.append(fallback)
                 chamfers.append(fallback)
+                endpoint_maes.append(fallback)
+                endpoint_rmses.append(fallback)
+                start_errors.append(fallback)
+                end_errors.append(fallback)
                 for tol in tolerances:
+                    endpoint_acc[tol].append(0.0)
                     point_acc[tol].append(0.0)
                     inst_prec[tol].append(0.0)
                     inst_rec[tol].append(0.0)
@@ -554,21 +570,34 @@ def compute_centerline_instance_metrics(
                 errors = np.full((eval_points,), fallback, dtype=np.float32)
                 mae = rmse = fallback
                 chamfer = fallback
+                endpoint_d = np.full((2,), fallback, dtype=np.float32)
                 per_tol = {tol: (0.0, 0.0, 0.0) for tol in tolerances}
             else:
                 pred_pts = pred_curve_pts[p_idx]
                 gt_pts = gt_curve_pts[g_idx]
-                errors, _, _ = _ordered_point_errors(pred_pts, gt_pts, eval_points, fallback)
+                errors, pred_aligned, gt_aligned = _ordered_point_errors(pred_pts, gt_pts, eval_points, fallback)
                 mae = float(errors.mean())
                 rmse = float(np.sqrt(np.mean(errors ** 2)))
                 chamfer = _polyline_chamfer(pred_pts, gt_pts, fallback=fallback)
+                if len(pred_pts) == 0 or len(gt_pts) == 0:
+                    endpoint_d = np.full((2,), fallback, dtype=np.float32)
+                else:
+                    endpoint_d = np.linalg.norm(
+                        pred_aligned[[0, -1]] - gt_aligned[[0, -1]],
+                        axis=1,
+                    ).astype(np.float32)
                 per_tol = {tol: _polyline_tolerance_metrics(pred_pts, gt_pts, tol, eval_points) for tol in tolerances}
 
             maes.append(mae)
             rmses.append(rmse)
             chamfers.append(chamfer)
+            endpoint_maes.append(float(endpoint_d.mean()))
+            endpoint_rmses.append(float(np.sqrt(np.mean(endpoint_d ** 2))))
+            start_errors.append(float(endpoint_d[0]))
+            end_errors.append(float(endpoint_d[1]))
             for tol in tolerances:
                 precision, recall, f1 = per_tol[tol]
+                endpoint_acc[tol].append(float((endpoint_d <= tol).mean()))
                 point_acc[tol].append(float((errors <= tol).mean()))
                 inst_prec[tol].append(precision)
                 inst_rec[tol].append(recall)
@@ -590,9 +619,14 @@ def compute_centerline_instance_metrics(
         "centerline_mae_px": float(np.mean(maes)) if maes else 0.0,
         "centerline_rmse_px": float(np.mean(rmses)) if rmses else 0.0,
         "centerline_chamfer_px": float(np.mean(chamfers)) if chamfers else 0.0,
+        "centerline_endpoint_mae_px": float(np.mean(endpoint_maes)) if endpoint_maes else 0.0,
+        "centerline_endpoint_rmse_px": float(np.mean(endpoint_rmses)) if endpoint_rmses else 0.0,
+        "centerline_start_mae_px": float(np.mean(start_errors)) if start_errors else 0.0,
+        "centerline_end_mae_px": float(np.mean(end_errors)) if end_errors else 0.0,
     }
     for tol in tolerances:
         name = _threshold_name(tol)
+        result[f"centerline_endpoint_acc_{name}px"] = float(np.mean(endpoint_acc[tol])) if endpoint_acc[tol] else 0.0
         result[f"centerline_point_acc_{name}px"] = float(np.mean(point_acc[tol])) if point_acc[tol] else 0.0
         result[f"centerline_success_rate_{name}px"] = float(np.mean(success_rates[tol])) if success_rates[tol] else 0.0
         result[f"centerline_strict_success_rate_{name}px"] = (

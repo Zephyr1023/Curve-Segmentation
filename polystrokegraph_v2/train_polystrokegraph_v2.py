@@ -99,6 +99,91 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--no_centerline_snap_detach", dest="centerline_snap_detach", action="store_false",
                    help="Allow attraction gradients into centerline logits. Default keeps dense head as a fixed guide.")
     p.set_defaults(centerline_snap_detach=True)
+    p.add_argument("--centerline_graph_refine_iters", type=int, default=0,
+                   help="Enable DeformCL-style point graph refinement for this many iterations.")
+    p.add_argument("--centerline_graph_refine_radius", type=float, default=0.020,
+                   help="Normalized local centerline search radius for the graph refiner.")
+    p.add_argument("--centerline_graph_refine_grid", type=int, default=7,
+                   help="Odd local window size for graph-refiner centerline evidence.")
+    p.add_argument("--centerline_graph_refine_step", type=float, default=0.020,
+                   help="Maximum normalized learned offset per graph-refiner iteration.")
+    p.add_argument("--centerline_graph_refine_strength", type=float, default=1.0,
+                   help="Multiplier for graph-refiner offsets.")
+    p.add_argument("--no_centerline_graph_refine_detach", dest="centerline_graph_refine_detach", action="store_false",
+                   help="Allow graph-refiner gradients into dense centerline logits.")
+    p.set_defaults(centerline_graph_refine_detach=True)
+    p.add_argument("--centerline_chamfer_refine_iters", type=int, default=0,
+                   help="Enable fine tangent/normal Chamfer detail refinement for this many iterations.")
+    p.add_argument("--centerline_chamfer_refine_radius", type=float, default=0.030,
+                   help="Normalized local search radius for Chamfer detail refinement.")
+    p.add_argument("--centerline_chamfer_refine_grid", type=int, default=9,
+                   help="Odd local window size for Chamfer detail refinement.")
+    p.add_argument("--centerline_chamfer_refine_step", type=float, default=0.012,
+                   help="Maximum normalized learned offset per Chamfer detail iteration.")
+    p.add_argument("--centerline_chamfer_refine_strength", type=float, default=1.0,
+                   help="Multiplier for Chamfer detail refinement offsets.")
+    p.add_argument("--centerline_chamfer_refine_endpoint_boost", type=float, default=0.75,
+                   help="Extra endpoint movement multiplier for Chamfer detail refinement.")
+    p.add_argument("--no_centerline_chamfer_refine_detach", dest="centerline_chamfer_refine_detach", action="store_false",
+                   help="Allow Chamfer detail refinement gradients into dense centerline logits.")
+    p.set_defaults(centerline_chamfer_refine_detach=True)
+    p.add_argument("--endpoint_refine_iters", type=int, default=0,
+                   help="Endpoint-specific start/end refinement iterations.")
+    p.add_argument("--endpoint_refine_radius", type=float, default=0.028,
+                   help="Normalized centerline search radius for endpoint refinement.")
+    p.add_argument("--endpoint_refine_grid", type=int, default=7,
+                   help="Odd local window size for endpoint centerline evidence.")
+    p.add_argument("--endpoint_refine_step", type=float, default=0.010,
+                   help="Maximum learned endpoint offset per iteration.")
+    p.add_argument("--endpoint_refine_strength", type=float, default=1.0,
+                   help="Multiplier for endpoint refinement updates.")
+    p.add_argument("--endpoint_refine_spread", type=float, default=0.080,
+                   help="Normalized distance over which endpoint offsets diffuse into nearby points.")
+    p.add_argument("--no_endpoint_refine_detach", dest="endpoint_refine_detach", action="store_false",
+                   help="Allow endpoint refinement gradients into dense centerline logits.")
+    p.set_defaults(endpoint_refine_detach=True)
+    p.add_argument("--enable_query_ownership", action="store_true", default=False,
+                   help="Enable query-to-centerline ownership head and its optional losses.")
+    p.add_argument("--dense_only", action="store_true", default=False,
+                   help="Skip query decoder/rasterizer forward for dense centerline/endpoint/direction training.")
+    p.add_argument("--use_pdc_edge_adapter", action="store_true", default=False,
+                   help="Enable PiDiNet-lite/PDC line-edge adapter in the image encoder.")
+    p.add_argument("--pdc_edge_aux_only", action="store_true", default=False,
+                   help="Use the PDC branch only for edge logits/deformable evidence; do not inject it into encoder features.")
+    p.add_argument("--pdc_edge_gate_init", type=float, default=-4.0,
+                   help="Initial logit gate for PDC edge features; negative keeps checkpoint transfer stable.")
+    p.add_argument("--deformable_traj_refine_layers", type=int, default=0,
+                   help="Number of learned-offset Deformable-DETR style trajectory refinement layers.")
+    p.add_argument("--deformable_traj_refine_points", type=int, default=4,
+                   help="Learned sampling points per feature scale in the deformable trajectory refiner.")
+    p.add_argument("--deformable_traj_refine_radius", type=float, default=0.035,
+                   help="Maximum normalized learned sampling radius for trajectory refinement.")
+    p.add_argument("--deformable_traj_refine_step", type=float, default=0.008,
+                   help="Maximum normalized coordinate update per deformable trajectory layer.")
+    p.add_argument("--deformable_traj_refine_strength", type=float, default=1.0,
+                   help="Multiplier for deformable trajectory refinement offsets.")
+    p.add_argument("--deformable_traj_refine_gate_init", type=float, default=-5.0,
+                   help="Initial gate bias for deformable trajectory residuals; less negative moves points sooner.")
+    p.add_argument("--deformable_traj_refine_min_gate", type=float, default=0.0,
+                   help="Minimum residual gate floor for deformable trajectory updates.")
+    p.add_argument("--deformable_traj_refine_delta_init_std", type=float, default=0.0,
+                   help="Optional std for the final deformable delta layer; 0 keeps exact no-op init.")
+    p.add_argument("--ordered_traj_refine_layers", type=int, default=0,
+                   help="Number of ordered-point Transformer trajectory refinement layers.")
+    p.add_argument("--ordered_traj_refine_step", type=float, default=0.018,
+                   help="Maximum normalized coordinate update per ordered trajectory layer.")
+    p.add_argument("--ordered_traj_refine_strength", type=float, default=1.0,
+                   help="Multiplier for ordered trajectory refinement offsets.")
+    p.add_argument("--ordered_traj_refine_gate_init", type=float, default=-2.0,
+                   help="Initial gate bias for ordered trajectory residuals.")
+    p.add_argument("--ordered_traj_refine_min_gate", type=float, default=0.05,
+                   help="Minimum residual gate floor for ordered trajectory updates.")
+    p.add_argument("--ordered_traj_refine_delta_init_std", type=float, default=0.0005,
+                   help="Optional std for the final ordered-refiner delta layer.")
+    p.add_argument("--ordered_traj_refine_endpoint_boost", type=float, default=1.5,
+                   help="Extra movement multiplier near the start/end points.")
+    p.add_argument("--ordered_traj_refine_local_window", type=int, default=0,
+                   help="If >0, restrict ordered-point attention to this index radius plus start/end tokens.")
     p.add_argument("--context_encoder", choices=["none", "hf"], default="none",
                    help="Optional universal/EUPE-style context adapter. Keep none unless weights are local.")
     p.add_argument("--context_model_name", default="",
@@ -125,6 +210,18 @@ def parse_args() -> argparse.Namespace:
                    help="Freeze auxiliary dense heads except the query decoder.")
     p.add_argument("--score_calibration_only", action="store_true", default=False,
                    help="Freeze all geometry modules and train only decoder class/quality heads.")
+    p.add_argument("--train_query_selector_only", action="store_true", default=False,
+                   help="Freeze trajectory geometry and train only query selection, count, and ownership heads.")
+    p.add_argument("--train_v3_heads_only", action="store_true", default=False,
+                   help="Freeze the v2 base and train only decoder.graph_refiner/query_ownership_head.")
+    p.add_argument("--train_trajectory_refine_only", action="store_true", default=False,
+                   help="Freeze most modules and train only trajectory coordinate/refinement modules.")
+    p.add_argument("--train_deformable_refine_only", action="store_true", default=False,
+                   help="Freeze the base model and train only the new deformable trajectory refiner plus optional PDC edge adapter.")
+    p.add_argument("--train_ordered_refine_only", action="store_true", default=False,
+                   help="Freeze the base model and train only the ordered-point Transformer trajectory refiner plus optional PDC edge adapter.")
+    p.add_argument("--trajectory_refine_decoder_layers", type=int, default=1,
+                   help="How many final decoder layers to unfreeze with --train_trajectory_refine_only.")
     p.add_argument("--estimate_visibility", action="store_true", default=True)
     p.add_argument("--no_estimate_visibility", dest="estimate_visibility", action="store_false")
     p.add_argument("--multi_scale", action="store_true", default=False)
@@ -157,7 +254,18 @@ def parse_args() -> argparse.Namespace:
                    help="Count estimate used by dynamic top-k. Expected is safer than argmax for this dataset.")
     p.add_argument(
         "--eval_extract_mode",
-        choices=["dense", "query", "query_trace", "query_snap", "query_component", "query_component_assign"],
+        choices=[
+            "dense", "query", "query_trace", "query_snap",
+            "query_component", "query_component_assign",
+            "query_ownership_component", "query_component_soft_ownership",
+            "query_rerank_snap_guard",
+            "curve_graph_trace",
+            "dense_graph_trace",
+            "curve_first_graph",
+            "query_component_keep_rerank",
+            "query_component_soft_ownership_color",
+            "query_component_soft_ownership_endpoint",
+        ],
         default="query",
     )
     p.add_argument("--eval_centerline_thresh", type=float, default=0.35)
@@ -195,6 +303,10 @@ def parse_args() -> argparse.Namespace:
             "centerline_instance_f1_5px:max,"
             "centerline_point_acc_5px:max,"
             "centerline_chamfer_px:min,"
+            "centerline_endpoint_mae_px:min,"
+            "centerline_endpoint_acc_5px:max,"
+            "trajectory_error_px:min,"
+            "trajectory_shape_error_px:min,"
             "extract_centerline_f1_5px:max"
         ),
         help="Comma-separated metric:mode list. Each metric saves best_<metric>.pth in addition to best.pth.",
@@ -237,9 +349,10 @@ def make_calibration_weights() -> PolyStrokeLossWeightsV2:
     if hasattr(w, "score_rank"):
         w.score_rank = 0.25
     for name in (
-        "mode", "geom", "endpoint", "chamfer", "tangent", "uncertainty", "smooth",
-        "visible", "stroke_state", "render_geo", "render_visible", "centerline_pull", "dense_centerline",
-        "dense_curve", "direction", "dense_crossing", "junction_pair", "junction_point",
+        "mode", "geom", "endpoint", "endpoint_band", "chamfer", "tangent", "uncertainty", "smooth",
+        "visible", "stroke_state", "render_geo", "render_visible", "centerline_pull",
+        "query_coverage", "endpoint_coverage", "dense_centerline", "dense_endpoint", "line_edge",
+        "dense_curve", "direction", "dense_crossing", "dense_legend", "legend_suppress", "junction_pair", "junction_point",
         "junction_membership", "style",
     ):
         setattr(w, name, 0.0)
@@ -282,6 +395,47 @@ def build_model_and_criterion(args: argparse.Namespace) -> Tuple[nn.Module, nn.M
         centerline_snap_iters=args.centerline_snap_iters,
         centerline_snap_detach=args.centerline_snap_detach,
         centerline_snap_min_prob=args.centerline_snap_min_prob,
+        centerline_graph_refine_iters=args.centerline_graph_refine_iters,
+        centerline_graph_refine_radius=args.centerline_graph_refine_radius,
+        centerline_graph_refine_grid=args.centerline_graph_refine_grid,
+        centerline_graph_refine_step=args.centerline_graph_refine_step,
+        centerline_graph_refine_strength=args.centerline_graph_refine_strength,
+        centerline_graph_refine_detach=args.centerline_graph_refine_detach,
+        centerline_chamfer_refine_iters=args.centerline_chamfer_refine_iters,
+        centerline_chamfer_refine_radius=args.centerline_chamfer_refine_radius,
+        centerline_chamfer_refine_grid=args.centerline_chamfer_refine_grid,
+        centerline_chamfer_refine_step=args.centerline_chamfer_refine_step,
+        centerline_chamfer_refine_strength=args.centerline_chamfer_refine_strength,
+        centerline_chamfer_refine_endpoint_boost=args.centerline_chamfer_refine_endpoint_boost,
+        centerline_chamfer_refine_detach=args.centerline_chamfer_refine_detach,
+        endpoint_refine_iters=args.endpoint_refine_iters,
+        endpoint_refine_radius=args.endpoint_refine_radius,
+        endpoint_refine_grid=args.endpoint_refine_grid,
+        endpoint_refine_step=args.endpoint_refine_step,
+        endpoint_refine_strength=args.endpoint_refine_strength,
+        endpoint_refine_spread=args.endpoint_refine_spread,
+        endpoint_refine_detach=args.endpoint_refine_detach,
+        enable_query_ownership=bool(args.enable_query_ownership) and not bool(getattr(args, "dense_only", False)),
+        dense_only=bool(getattr(args, "dense_only", False)),
+        use_pdc_edge_adapter=args.use_pdc_edge_adapter,
+        pdc_edge_aux_only=args.pdc_edge_aux_only,
+        pdc_edge_gate_init=args.pdc_edge_gate_init,
+        deformable_traj_refine_layers=args.deformable_traj_refine_layers,
+        deformable_traj_refine_points=args.deformable_traj_refine_points,
+        deformable_traj_refine_radius=args.deformable_traj_refine_radius,
+        deformable_traj_refine_step=args.deformable_traj_refine_step,
+        deformable_traj_refine_strength=args.deformable_traj_refine_strength,
+        deformable_traj_refine_gate_init=args.deformable_traj_refine_gate_init,
+        deformable_traj_refine_min_gate=args.deformable_traj_refine_min_gate,
+        deformable_traj_refine_delta_init_std=args.deformable_traj_refine_delta_init_std,
+        ordered_traj_refine_layers=args.ordered_traj_refine_layers,
+        ordered_traj_refine_step=args.ordered_traj_refine_step,
+        ordered_traj_refine_strength=args.ordered_traj_refine_strength,
+        ordered_traj_refine_gate_init=args.ordered_traj_refine_gate_init,
+        ordered_traj_refine_min_gate=args.ordered_traj_refine_min_gate,
+        ordered_traj_refine_delta_init_std=args.ordered_traj_refine_delta_init_std,
+        ordered_traj_refine_endpoint_boost=args.ordered_traj_refine_endpoint_boost,
+        ordered_traj_refine_local_window=args.ordered_traj_refine_local_window,
         render_size=args.render_size,
         max_junctions=args.max_junctions,
         context_encoder=args.context_encoder,
@@ -290,6 +444,16 @@ def build_model_and_criterion(args: argparse.Namespace) -> Tuple[nn.Module, nn.M
         context_freeze=not args.unfreeze_context,
     )
     model = PolyStrokeGraphNetV2(cfg)
+    if bool(getattr(args, "dense_only", False)):
+        frozen = []
+        for module_name in ("decoder", "rasterizer", "query_ownership_head"):
+            module = getattr(model, module_name, None)
+            if module is None:
+                continue
+            for p in module.parameters():
+                p.requires_grad_(False)
+            frozen.append(module_name)
+        print("[DenseOnly] skip query decoder/rasterizer; frozen=" + ", ".join(frozen))
     if args.stage == "centerline":
         weights = PolyStrokeLossWeightsV2.centerline_stage()
     elif args.stage == "geometry":
@@ -303,6 +467,17 @@ def build_model_and_criterion(args: argparse.Namespace) -> Tuple[nn.Module, nn.M
     else:
         weights = PolyStrokeLossWeightsV2.full_stage()
     weights = apply_loss_overrides(weights, args.loss_overrides)
+    if bool(getattr(args, "dense_only", False)):
+        for name in (
+            "cls", "quality", "count", "score_rank", "instance_sep",
+            "centerline_pull", "query_coverage", "endpoint_coverage",
+            "geom", "endpoint", "endpoint_band", "chamfer", "tangent",
+            "uncertainty", "render_geo", "render_visible", "smooth",
+            "ownership", "ownership_skeleton", "visible", "stroke_state",
+            "mode", "style", "junction_pair", "junction_membership",
+        ):
+            if hasattr(weights, name):
+                setattr(weights, name, 0.0)
     criterion = PolyStrokeGraphCriterionV2(cfg, weights=weights, estimate_visibility=args.estimate_visibility)
     return model, criterion
 
@@ -311,6 +486,15 @@ def _freeze_module(module: nn.Module) -> None:
     module.eval()
     for p in module.parameters():
         p.requires_grad_(False)
+
+
+def _unfreeze_module(module: Optional[nn.Module]) -> bool:
+    if module is None:
+        return False
+    module.train()
+    for p in module.parameters():
+        p.requires_grad_(True)
+    return True
 
 
 def apply_training_freeze(model: nn.Module, args: argparse.Namespace) -> None:
@@ -328,6 +512,133 @@ def apply_training_freeze(model: nn.Module, args: argparse.Namespace) -> None:
                 trainable.append(f"decoder.{name}")
         print("[Freeze] score_calibration_only; trainable=" + ", ".join(trainable))
         return
+    if args.train_query_selector_only:
+        for p in model.parameters():
+            p.requires_grad_(False)
+        trainable: List[str] = []
+        decoder = getattr(model, "decoder", None)
+        for name in ("class_head", "quality_head", "count_head"):
+            module = getattr(decoder, name, None) if decoder is not None else None
+            if _unfreeze_module(module):
+                trainable.append(f"decoder.{name}")
+        module = getattr(model, "query_ownership_head", None)
+        if _unfreeze_module(module):
+            trainable.append("query_ownership_head")
+        print("[Freeze] train_query_selector_only; trainable=" + ", ".join(trainable))
+        return
+    if args.train_ordered_refine_only:
+        for p in model.parameters():
+            p.requires_grad_(False)
+        trainable: List[str] = []
+        decoder = getattr(model, "decoder", None)
+        module = getattr(decoder, "ordered_traj_refiner", None) if decoder is not None else None
+        if _unfreeze_module(module):
+            trainable.append("decoder.ordered_traj_refiner")
+        encoder = getattr(model, "encoder", None)
+        if encoder is not None:
+            edge_adapter = getattr(encoder, "line_edge_adapter", None)
+            if _unfreeze_module(edge_adapter):
+                trainable.append("encoder.line_edge_adapter")
+            gate = getattr(encoder, "line_edge_gate", None)
+            if edge_adapter is not None and (not bool(args.pdc_edge_aux_only)) and isinstance(gate, nn.Parameter):
+                gate.requires_grad_(True)
+                trainable.append("encoder.line_edge_gate")
+        print("[Freeze] train_ordered_refine_only; trainable=" + ", ".join(trainable))
+        return
+    if args.train_deformable_refine_only:
+        for p in model.parameters():
+            p.requires_grad_(False)
+        trainable: List[str] = []
+        decoder = getattr(model, "decoder", None)
+        module = getattr(decoder, "deformable_traj_refiner", None) if decoder is not None else None
+        if _unfreeze_module(module):
+            trainable.append("decoder.deformable_traj_refiner")
+        encoder = getattr(model, "encoder", None)
+        if encoder is not None:
+            edge_adapter = getattr(encoder, "line_edge_adapter", None)
+            if _unfreeze_module(edge_adapter):
+                trainable.append("encoder.line_edge_adapter")
+            gate = getattr(encoder, "line_edge_gate", None)
+            if edge_adapter is not None and (not bool(args.pdc_edge_aux_only)) and isinstance(gate, nn.Parameter):
+                gate.requires_grad_(True)
+                trainable.append("encoder.line_edge_gate")
+        print("[Freeze] train_deformable_refine_only; trainable=" + ", ".join(trainable))
+        return
+    if args.train_trajectory_refine_only:
+        for p in model.parameters():
+            p.requires_grad_(False)
+        trainable: List[str] = []
+        decoder = getattr(model, "decoder", None)
+        if decoder is not None:
+            last_n = max(0, int(args.trajectory_refine_decoder_layers))
+            if hasattr(decoder, "layers") and last_n > 0:
+                total_layers = len(decoder.layers)
+                for idx in range(max(0, total_layers - last_n), total_layers):
+                    if _unfreeze_module(decoder.layers[idx]):
+                        trainable.append(f"decoder.layers.{idx}")
+            for name in (
+                "point_pos", "class_head", "quality_head", "count_head",
+                "span_head", "init_offset_head", "y_head", "xy_refine_head",
+                "tangent_head", "graph_refiner", "chamfer_refiner", "deformable_traj_refiner",
+                "ordered_traj_refiner", "endpoint_refiner",
+            ):
+                module_or_param = getattr(decoder, name, None)
+                if isinstance(module_or_param, nn.Parameter):
+                    module_or_param.requires_grad_(True)
+                    trainable.append(f"decoder.{name}")
+                elif _unfreeze_module(module_or_param):
+                    trainable.append(f"decoder.{name}")
+        module = getattr(model, "query_ownership_head", None)
+        if _unfreeze_module(module):
+            trainable.append("query_ownership_head")
+        encoder = getattr(model, "encoder", None)
+        if encoder is not None:
+            edge_adapter = getattr(encoder, "line_edge_adapter", None)
+            if _unfreeze_module(edge_adapter):
+                trainable.append("encoder.line_edge_adapter")
+            gate = getattr(encoder, "line_edge_gate", None)
+            if edge_adapter is not None and isinstance(gate, nn.Parameter):
+                gate.requires_grad_(True)
+                trainable.append("encoder.line_edge_gate")
+        print("[Freeze] train_trajectory_refine_only; trainable=" + ", ".join(trainable))
+        return
+    if args.train_v3_heads_only:
+        for p in model.parameters():
+            p.requires_grad_(False)
+        trainable: List[str] = []
+        decoder = getattr(model, "decoder", None)
+        module = getattr(decoder, "graph_refiner", None) if decoder is not None else None
+        if module is not None:
+            for p in module.parameters():
+                p.requires_grad_(True)
+            trainable.append("decoder.graph_refiner")
+        module = getattr(decoder, "chamfer_refiner", None) if decoder is not None else None
+        if module is not None:
+            for p in module.parameters():
+                p.requires_grad_(True)
+            trainable.append("decoder.chamfer_refiner")
+        module = getattr(decoder, "endpoint_refiner", None) if decoder is not None else None
+        if module is not None:
+            for p in module.parameters():
+                p.requires_grad_(True)
+            trainable.append("decoder.endpoint_refiner")
+        module = getattr(decoder, "deformable_traj_refiner", None) if decoder is not None else None
+        if module is not None:
+            for p in module.parameters():
+                p.requires_grad_(True)
+            trainable.append("decoder.deformable_traj_refiner")
+        module = getattr(decoder, "ordered_traj_refiner", None) if decoder is not None else None
+        if module is not None:
+            for p in module.parameters():
+                p.requires_grad_(True)
+            trainable.append("decoder.ordered_traj_refiner")
+        module = getattr(model, "query_ownership_head", None)
+        if module is not None:
+            for p in module.parameters():
+                p.requires_grad_(True)
+            trainable.append("query_ownership_head")
+        print("[Freeze] train_v3_heads_only; trainable=" + ", ".join(trainable))
+        return
     if args.freeze_encoder and hasattr(model, "encoder"):
         _freeze_module(model.encoder)
         frozen.append("encoder")
@@ -335,7 +646,7 @@ def apply_training_freeze(model: nn.Module, args: argparse.Namespace) -> None:
         _freeze_module(model.centerline_head)
         frozen.append("centerline_head")
     if args.freeze_dense_heads:
-        for name in ("curve_head", "direction_head", "crossing_head", "boundary_head"):
+        for name in ("endpoint_head", "curve_head", "direction_head", "crossing_head", "legend_head", "boundary_head"):
             if hasattr(model, name):
                 _freeze_module(getattr(model, name))
                 frozen.append(name)
@@ -352,12 +663,90 @@ def keep_frozen_modules_eval(model: nn.Module, args: argparse.Namespace) -> None
             if module is not None:
                 module.train()
         return
+    if args.train_query_selector_only:
+        model.eval()
+        decoder = getattr(model, "decoder", None)
+        for name in ("class_head", "quality_head", "count_head"):
+            module = getattr(decoder, name, None) if decoder is not None else None
+            if module is not None:
+                module.train()
+        module = getattr(model, "query_ownership_head", None)
+        if module is not None:
+            module.train()
+        return
+    if args.train_ordered_refine_only:
+        model.eval()
+        decoder = getattr(model, "decoder", None)
+        module = getattr(decoder, "ordered_traj_refiner", None) if decoder is not None else None
+        if module is not None:
+            module.train()
+        encoder = getattr(model, "encoder", None)
+        if encoder is not None and getattr(encoder, "line_edge_adapter", None) is not None:
+            encoder.line_edge_adapter.train()
+        return
+    if args.train_deformable_refine_only:
+        model.eval()
+        decoder = getattr(model, "decoder", None)
+        module = getattr(decoder, "deformable_traj_refiner", None) if decoder is not None else None
+        if module is not None:
+            module.train()
+        encoder = getattr(model, "encoder", None)
+        if encoder is not None and getattr(encoder, "line_edge_adapter", None) is not None:
+            encoder.line_edge_adapter.train()
+        return
+    if args.train_trajectory_refine_only:
+        model.eval()
+        decoder = getattr(model, "decoder", None)
+        if decoder is not None:
+            last_n = max(0, int(args.trajectory_refine_decoder_layers))
+            if hasattr(decoder, "layers") and last_n > 0:
+                total_layers = len(decoder.layers)
+                for idx in range(max(0, total_layers - last_n), total_layers):
+                    decoder.layers[idx].train()
+            for name in (
+                "class_head", "quality_head", "count_head",
+                "span_head", "init_offset_head", "y_head", "xy_refine_head",
+                "tangent_head", "graph_refiner", "chamfer_refiner", "deformable_traj_refiner",
+                "ordered_traj_refiner", "endpoint_refiner",
+            ):
+                module = getattr(decoder, name, None)
+                if module is not None and hasattr(module, "train"):
+                    module.train()
+        module = getattr(model, "query_ownership_head", None)
+        if module is not None:
+            module.train()
+        encoder = getattr(model, "encoder", None)
+        if encoder is not None and getattr(encoder, "line_edge_adapter", None) is not None:
+            encoder.line_edge_adapter.train()
+        return
+    if args.train_v3_heads_only:
+        model.eval()
+        decoder = getattr(model, "decoder", None)
+        module = getattr(decoder, "graph_refiner", None) if decoder is not None else None
+        if module is not None:
+            module.train()
+        module = getattr(decoder, "chamfer_refiner", None) if decoder is not None else None
+        if module is not None:
+            module.train()
+        module = getattr(decoder, "endpoint_refiner", None) if decoder is not None else None
+        if module is not None:
+            module.train()
+        module = getattr(decoder, "deformable_traj_refiner", None) if decoder is not None else None
+        if module is not None:
+            module.train()
+        module = getattr(decoder, "ordered_traj_refiner", None) if decoder is not None else None
+        if module is not None:
+            module.train()
+        module = getattr(model, "query_ownership_head", None)
+        if module is not None:
+            module.train()
+        return
     if args.freeze_encoder and hasattr(model, "encoder"):
         model.encoder.eval()
     if args.freeze_centerline_head and hasattr(model, "centerline_head"):
         model.centerline_head.eval()
     if args.freeze_dense_heads:
-        for name in ("curve_head", "direction_head", "crossing_head", "boundary_head"):
+        for name in ("endpoint_head", "curve_head", "direction_head", "crossing_head", "legend_head", "boundary_head"):
             if hasattr(model, name):
                 getattr(model, name).eval()
 
@@ -467,6 +856,8 @@ def validate(
             eval_kwargs["dynamic_top_k_margin"] = args.eval_dynamic_top_k_margin
         if "dynamic_top_k_mode" in eval_params:
             eval_kwargs["dynamic_top_k_mode"] = args.eval_dynamic_top_k_mode
+        if "images" in eval_params:
+            eval_kwargs["images"] = images
         all_metrics.append(
             evaluate_polystrokegraph_batch(
                 outputs,
@@ -659,7 +1050,15 @@ def parse_metric_trackers(spec: str, best_metric: str, best_mode: str) -> Dict[s
         if ":" in item:
             metric, mode = item.split(":", 1)
         else:
-            metric, mode = item, "min" if item in {"val_loss", "centerline_chamfer_px", "centerline_mae_px"} else "max"
+            metric, mode = item, "min" if item in {
+                "val_loss",
+                "centerline_chamfer_px",
+                "centerline_mae_px",
+                "centerline_rmse_px",
+                "centerline_endpoint_mae_px",
+                "centerline_endpoint_rmse_px",
+                "trajectory_error_px",
+            } else "max"
         metric = metric.strip()
         mode = mode.strip().lower()
         if not metric or mode not in {"min", "max"}:
@@ -701,7 +1100,14 @@ def _save_metric_improvements(
 def train(args: argparse.Namespace) -> None:
     set_seed(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"[PolyStrokeGraph] device={device} amp={args.amp} stage={args.stage}")
+    dense_modes = {"dense", "curve_graph_trace", "dense_graph_trace", "curve_first_graph"}
+    if bool(getattr(args, "dense_only", False)) and str(args.eval_extract_mode) not in dense_modes:
+        print(
+            f"[DenseOnly] overriding eval_extract_mode={args.eval_extract_mode} "
+            "to curve_graph_trace because query outputs are disabled."
+        )
+        args.eval_extract_mode = "curve_graph_trace"
+    print(f"[PolyStrokeGraph] device={device} amp={args.amp} stage={args.stage} dense_only={getattr(args, 'dense_only', False)}")
     print(
         "[ImportCheck] evaluate_polystrokegraph="
         f"{getattr(eval_module, '__file__', 'unknown')} "
@@ -802,8 +1208,9 @@ def train(args: argparse.Namespace) -> None:
             epoch_loss += float(raw_loss.detach().cpu())
             if step % args.log_every == 0:
                 detail_keys = (
-                    "cls", "quality", "count", "score_rank", "instance_sep", "centerline_pull", "geom", "endpoint", "chamfer", "render_geo",
-                    "dense_centerline", "dense_curve", "direction", "visible", "smooth",
+                    "cls", "quality", "count", "score_rank", "instance_sep", "centerline_pull", "ownership", "ownership_skeleton",
+                    "query_coverage", "endpoint_coverage", "geom", "endpoint", "endpoint_band", "chamfer", "render_geo",
+                    "dense_centerline", "dense_endpoint", "line_edge", "dense_curve", "direction", "visible", "smooth",
                 )
                 detail = " ".join(f"{k}:{float(losses[k].detach().cpu()):.3f}" for k in detail_keys if k in losses)
                 print(f"  E{epoch+1:03d}/{args.epochs} S{step+1:04d}/{len(train_loader)} loss={float(raw_loss.detach().cpu()):.4f} lr={optimizer.param_groups[0]['lr']:.2e} {detail}")
